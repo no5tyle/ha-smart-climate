@@ -1,8 +1,13 @@
 {
   "domain": "smart_climate",
   "name": "Smart Climate",
-  "after_dependencies": ["weather", "notify"],
-  "codeowners": ["@no5tyle"],
+  "after_dependencies": [
+    "weather",
+    "notify"
+  ],
+  "codeowners": [
+    "@no5tyle"
+  ],
   "config_flow": true,
   "dependencies": [],
   "documentation": "https://github.com/no5tyle/ha-smart-climate",
@@ -10,5 +15,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/no5tyle/ha-smart-climate/issues",
   "requirements": [],
-  "version": "0.1.1"
+  "version": "0.2.0"
 }

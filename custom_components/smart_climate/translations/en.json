@@ -95,6 +95,9 @@
     "switch": {
       "control": {
         "name": "Control"
+      },
+      "heating": {
+        "name": "Heating"
       }
     },
     "sensor": {

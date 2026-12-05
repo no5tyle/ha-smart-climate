@@ -9,6 +9,9 @@ day, kept inside a comfort range you set.
 
 ## What it does
 
+Smart Climate is cooling-first. Whenever it cools, it cools to the **bottom** of the
+comfort range. Heating is off unless you turn on the **Heating** switch.
+
 The engine looks at one snapshot of the house and returns a decision. The first
 rule that applies wins:
 
@@ -16,20 +19,22 @@ rule that applies wins:
 |---|-----------|----------|
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
-| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range, or in heating season heat to the middle. Allowed with windows open |
+| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range, or (heating on, heating season) heat to the middle. Allowed with windows open |
 | 4 | A window is open | Switch off what Smart Climate started |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range |
-| 6 | Spare solar (big export with the battery full, or negative feed-in), daytime | Pre-cool on hot or warm days; in heating season, pre-heat to the middle |
-| 7 | Night and the AC is running | Hold the night range using the AC's own thermostat |
-| 8 | Too warm | Cool to 1 °C inside the top of the range, then stop |
-| 9 | Too cold, heating season only | Heat to 1 °C inside the bottom of the range, then stop |
+| 6 | Spare solar (big export with the battery full, or negative feed-in), daytime | Pre-cool on hot or warm days; with heating on in heating season, pre-heat to the middle |
+| 7 | Night and the AC is cooling | Cool to the bottom of the night range (a heating run is left alone unless heating is on) |
+| 8 | Too warm (above the top of the range) | Cool to the bottom of the range, then stop |
+| 9 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 10 | Comfortable | Switch off what Smart Climate started |
 
-At peak price with a low battery the range widens by 1 °C each way.
+At peak price with a low battery the range widens by 1 °C each way: cooling starts
+later, but still aims for the normal bottom of the range.
 
 ### Heating guard rails
 
-Hot air from ceiling vents is uncomfortable on a warm day, so heating is only
+Heating is off by default (the **Heating** switch). When it is on, hot air from
+ceiling vents is still uncomfortable on a warm day, so heating is only
 ever chosen when **today's forecast high is 20 °C or below** and **it is under
 22 °C outside**, and it never aims above the **middle** of the comfort range.
 These are settings (`heat_season_max_c`, `no_heat_above_outdoor_c`).
@@ -53,6 +58,7 @@ air conditioner is required; each extra entity enables more rules:
 It creates one device with:
 
 - **Control** switch: on, it drives the AC; off, it only shows what it would do. Starts off.
+- **Heating** switch: off (the default), it only ever cools; on, it may heat in heating season.
 - **Reason** sensor: what it is doing and why, with every input and the full decision as attributes.
 - **Rule** sensor: which rule applies (for automations and history).
 - **Paused until** sensor and **Resume now** button: after someone changes the AC by hand

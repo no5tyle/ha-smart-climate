@@ -23,8 +23,16 @@ BASE = Inputs(
 )
 
 
-def run(**changes):
-    return decide(replace(BASE, **changes))
+HEAT = Settings(heating_enabled=True)
+
+
+def run(settings=None, **changes):
+    return decide(replace(BASE, **changes), settings)
+
+
+def heat(**changes):
+    """Run with heating switched on."""
+    return run(HEAT, **changes)
 
 
 # --- Regressions -------------------------------------------------------------
@@ -65,12 +73,12 @@ def test_never_heats_outside_heating_season(forecast, indoor):
         dict(solar_kw=6, grid_kw=-5, battery_pct=98),  # spare solar
         dict(import_price=1.5),  # spike
     ]:
-        d = run(indoor_c=indoor, forecast_high_c=forecast, **scenario)
+        d = heat(indoor_c=indoor, forecast_high_c=forecast, **scenario)
         assert d.mode != HvacMode.HEAT, (forecast, indoor, scenario, d)
 
 
 def test_never_heats_when_warm_outside_even_in_heating_season():
-    d = run(indoor_c=18, forecast_high_c=18, outdoor_c=24)
+    d = heat(indoor_c=18, forecast_high_c=18, outdoor_c=24)
     assert d.mode != HvacMode.HEAT
 
 
@@ -81,7 +89,7 @@ def test_heating_never_aims_above_middle_of_range(indoor):
         dict(import_price=-0.2, export_price=-0.1, grid_kw=1),
         dict(solar_kw=6, grid_kw=-5, battery_pct=98),
     ]:
-        d = run(indoor_c=indoor, forecast_high_c=14, **scenario)
+        d = heat(indoor_c=indoor, forecast_high_c=14, **scenario)
         if d.mode == HvacMode.HEAT:
             assert d.setpoint_c <= 23, (scenario, d)
 
@@ -102,12 +110,12 @@ def test_negative_import_but_exporting_at_positive_feed_in_is_not_paid():
 
 
 def test_paid_to_import_heats_to_middle_on_a_cold_day():
-    d = run(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=19, forecast_high_c=14)
+    d = heat(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=19, forecast_high_c=14)
     assert (d.mode, d.setpoint_c) == (HvacMode.HEAT, 23.0)
 
 
 def test_paid_to_import_cools_on_a_cold_day_when_already_warm():
-    d = run(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=23.5, forecast_high_c=14)
+    d = heat(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=23.5, forecast_high_c=14)
     assert d.mode == HvacMode.COOL
 
 
@@ -171,7 +179,7 @@ def test_spare_solar_on_mild_day_does_nothing_when_comfortable():
 
 
 def test_pre_heats_in_winter_to_middle():
-    d = run(solar_kw=4, grid_kw=-4, battery_pct=95, forecast_high_c=16, indoor_c=20)
+    d = heat(solar_kw=4, grid_kw=-4, battery_pct=95, forecast_high_c=16, indoor_c=20)
     assert (d.mode, d.setpoint_c) == (HvacMode.HEAT, 23.0)
 
 
@@ -181,9 +189,10 @@ def test_pre_heats_in_winter_to_middle():
 @pytest.mark.parametrize(
     ("changes", "action", "mode", "setpoint"),
     [
-        (dict(indoor_c=25.1), Action.RUN, HvacMode.COOL, 24.0),
-        (dict(indoor_c=24.5, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 24.0),
-        (dict(indoor_c=24.0, owns_ac=True, hvac_mode=HvacMode.COOL), Action.OFF, None, None),
+        (dict(indoor_c=25.1), Action.RUN, HvacMode.COOL, 21.0),
+        (dict(indoor_c=24.5, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 21.0),
+        (dict(indoor_c=21.4, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 21.0),
+        (dict(indoor_c=21.0, owns_ac=True, hvac_mode=HvacMode.COOL), Action.OFF, None, None),
         (dict(indoor_c=24.5), Action.NONE, None, None),  # not ours, inside range
         (dict(indoor_c=20.5, forecast_high_c=15), Action.RUN, HvacMode.HEAT, 22.0),
         (
@@ -197,14 +206,14 @@ def test_pre_heats_in_winter_to_middle():
     ],
 )
 def test_comfort_band(changes, action, mode, setpoint):
-    d = run(**changes)
+    d = heat(**changes)
     assert (d.action, d.mode, d.setpoint_c) == (action, mode, setpoint)
 
 
 def test_peak_price_with_low_battery_widens_range():
     assert run(import_price=0.45, battery_pct=20, indoor_c=25.5).action == Action.NONE
     d = run(import_price=0.45, battery_pct=20, indoor_c=26.5)
-    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 25.0)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0)  # widening delays the start, not the target
     assert "widened" in d.reason
 
 
@@ -227,19 +236,25 @@ NIGHT = dict(night=True)
     ],
 )
 def test_night_never_starts_the_ac(scenario):
-    d = run(**NIGHT, **scenario)
+    d = heat(**NIGHT, **scenario)
     assert d.action == Action.NONE
     assert d.rule == Rule.NIGHT_OFF
 
 
 def test_night_holds_range_while_cooling():
     d = run(**NIGHT, hvac_mode=HvacMode.COOL, indoor_c=23)
-    assert (d.rule, d.mode, d.setpoint_c) == (Rule.NIGHT_HOLD, HvacMode.COOL, 23.0)
+    assert (d.rule, d.mode, d.setpoint_c) == (Rule.NIGHT_HOLD, HvacMode.COOL, 19.0)
 
 
 def test_night_holds_range_while_heating():
-    d = run(**NIGHT, hvac_mode=HvacMode.HEAT, indoor_c=18, forecast_high_c=14)
+    d = heat(**NIGHT, hvac_mode=HvacMode.HEAT, indoor_c=18, forecast_high_c=14)
     assert (d.mode, d.setpoint_c) == (HvacMode.HEAT, 20.0)
+
+
+@pytest.mark.parametrize("mode", [HvacMode.HEAT, HvacMode.HEAT_COOL])
+def test_night_leaves_your_heating_alone_when_heating_is_off(mode):
+    d = run(**NIGHT, hvac_mode=mode, indoor_c=18, forecast_high_c=14)
+    assert d.action == Action.NONE
 
 
 def test_night_window_open_stops_our_run():
@@ -263,4 +278,41 @@ def test_night_never_pre_cools():
 def test_custom_settings_are_used():
     s = Settings(day_min_c=22, day_max_c=24)
     d = decide(replace(BASE, indoor_c=24.5), s)
-    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 23.0)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 22.0)
+
+
+# --- Cooling-first ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        dict(indoor_c=26),  # too warm
+        dict(indoor_c=24, owns_ac=True, hvac_mode=HvacMode.COOL),  # still cooling down
+        dict(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=24),  # paid to import
+        dict(solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=35, indoor_c=24),  # spare solar
+        dict(import_price=0.45, battery_pct=20, indoor_c=26.5),  # widened range
+    ],
+)
+def test_cooling_always_aims_for_bottom_of_range(scenario):
+    d = run(**scenario)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0), d
+
+
+def test_night_cooling_aims_for_bottom_of_night_range():
+    d = run(night=True, hvac_mode=HvacMode.COOL, indoor_c=25)
+    assert d.setpoint_c == 19.0
+
+
+@pytest.mark.parametrize("indoor", [12.0, 16.0, 19.0, 20.5])
+@pytest.mark.parametrize("forecast", [8, 14, 20])
+def test_heating_is_off_by_default(indoor, forecast):
+    for scenario in [
+        dict(),
+        dict(import_price=-0.2, export_price=-0.1, grid_kw=1),
+        dict(solar_kw=6, grid_kw=-5, battery_pct=98),
+        dict(import_price=1.5),
+        dict(owns_ac=True, hvac_mode=HvacMode.HEAT),
+    ]:
+        d = run(indoor_c=indoor, forecast_high_c=forecast, outdoor_c=10, **scenario)
+        assert d.mode != HvacMode.HEAT, (scenario, d)

@@ -9,19 +9,21 @@ Rules are evaluated in priority order; the first that applies wins:
 1. Missing indoor temperature            -> do nothing.
 2. Night and the AC is off              -> leave it off (never start it at night).
 3. Paid to import                        -> run hard: cool to the bottom of the range,
-                                            or (heating season only) heat to the middle.
+                                            or (heating, if enabled) heat to the middle.
                                             Allowed with windows open.
 4. A window is open                      -> switch off what we started.
 5. Price spike                           -> fan only, unless far outside the range.
-6. Spare solar                           -> pre-cool (or pre-heat in heating season).
-7. Night and the AC is running           -> hold the night range with the AC's thermostat.
-8. Too warm                              -> cool to just inside the range, then stop.
-9. Too cold (heating season only)        -> heat to just inside the range, then stop.
+6. Spare solar                           -> pre-cool (or pre-heat, if heating is enabled).
+7. Night and the AC is cooling           -> cool to the bottom of the night range.
+8. Too warm                              -> cool to the bottom of the range, then stop.
+9. Too cold (heating, if enabled)        -> heat to just inside the range, then stop.
 10. Otherwise                            -> switch off what we started.
 
-Heating is only ever chosen in heating season (today's forecast high at or below
+Smart Climate is cooling-first: whenever it cools, it aims for the bottom of the
+comfort range. Heating is off unless `heating_enabled` is set, and even then is
+only chosen in heating season (today's forecast high at or below
 `heat_season_max_c`) and never while it is warm outside (`no_heat_above_outdoor_c`).
-Hot air from ducted vents is uncomfortable, so heating also never aims above the
+Hot air from ducted vents is uncomfortable, so heating never aims above the
 middle of the comfort range.
 """
 
@@ -81,6 +83,7 @@ class Settings:
     surplus_kw: float = 3.0  # export needed to count as spare solar
     battery_full_pct: float = 90.0
     battery_low_pct: float = 30.0
+    heating_enabled: bool = False  # cooling-first: never heat unless switched on
     hot_day_c: float = 30.0  # forecast high that makes pre-cooling worthwhile
     heat_season_max_c: float = 20.0  # forecast high at or below which heating is allowed
     no_heat_above_outdoor_c: float = 22.0  # never heat while it is this warm outside
@@ -142,7 +145,8 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
 
     hot_day = i.forecast_high_c is not None and i.forecast_high_c >= s.hot_day_c
     heat_allowed = (
-        i.forecast_high_c is not None
+        s.heating_enabled
+        and i.forecast_high_c is not None
         and i.forecast_high_c <= s.heat_season_max_c
         and (i.outdoor_c is None or i.outdoor_c < s.no_heat_above_outdoor_c)
     )
@@ -224,16 +228,19 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
     if i.night and i.hvac_mode in (HvacMode.COOL, HvacMode.HEAT, HvacMode.HEAT_COOL):
         reason = f"Night: holding {_fmt(low)}–{_fmt(high)} °C"
         if i.hvac_mode == HvacMode.COOL:
-            return run(Rule.NIGHT_HOLD, reason, HvacMode.COOL, high_e - 1)
+            return run(Rule.NIGHT_HOLD, reason, HvacMode.COOL, low)
+        if not s.heating_enabled:
+            return Decision(Action.NONE, Rule.NIGHT_HOLD, "Night: heating is yours, leaving it", details=details)
         if i.hvac_mode == HvacMode.HEAT:
             return run(Rule.NIGHT_HOLD, reason, HvacMode.HEAT, low_e + 1)
         return run(Rule.NIGHT_HOLD, reason, HvacMode.HEAT_COOL, round((low_e + high_e) / 2))
 
     note = " (peak price, low battery: range widened)" if stretched else ""
 
-    # 8. Too warm (or still cooling down to the setpoint we chose).
-    if t > high_e or (i.owns_ac and i.hvac_mode == HvacMode.COOL and t > high_e - s.hysteresis_c):
-        return run(Rule.COOLING, f"Cooling to comfort{note}", HvacMode.COOL, high_e - s.hysteresis_c)
+    # 8. Too warm: cool to the bottom of the range, and keep our run going until it gets there.
+    #    The bottom is the normal one even when the range is widened: widening only delays the start.
+    if t > high_e or (i.owns_ac and i.hvac_mode == HvacMode.COOL and t > low):
+        return run(Rule.COOLING, f"Cooling to comfort{note}", HvacMode.COOL, low)
 
     # 9. Too cold, heating season only.
     if heat_allowed and (t < low_e or (i.owns_ac and i.hvac_mode == HvacMode.HEAT and t < low_e + s.hysteresis_c)):

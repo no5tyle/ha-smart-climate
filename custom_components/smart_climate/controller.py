@@ -211,9 +211,9 @@ class SmartClimateController:
         if enabled:
             await self.async_evaluate()
 
-    def set_setting(self, key: str, value: float) -> None:
-        """Change one engine setting (from a number entity)."""
-        self.settings = replace(self.settings, **{key: float(value)})
+    def set_setting(self, key: str, value: float | bool) -> None:
+        """Change one engine setting (from a number or switch entity)."""
+        self.settings = replace(self.settings, **{key: value if isinstance(value, bool) else float(value)})
         self.schedule_evaluate(delay=1)
 
     async def async_resume(self) -> None:

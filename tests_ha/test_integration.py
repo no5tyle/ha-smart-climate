@@ -45,8 +45,8 @@ async def test_cools_when_too_warm(hass: HomeAssistant, services):
     set_house(hass)
     await setup_entry(hass, enabled=True)
     assert services["set_hvac_mode"][-1].data == {"entity_id": CLIMATE, "hvac_mode": "cool"}
-    assert services["set_temperature"][-1].data == {"entity_id": CLIMATE, "temperature": 24.0}
-    assert hass.states.get(REASON).state == "Cooling to comfort (cool to 24 °C)"
+    assert services["set_temperature"][-1].data == {"entity_id": CLIMATE, "temperature": 21.0}
+    assert hass.states.get(REASON).state == "Cooling to comfort (cool to 21 °C)"
 
 
 async def test_regression_2026_12_05_paid_to_import_on_mild_day_cools(hass: HomeAssistant, services, forecast_high):
@@ -156,7 +156,7 @@ async def test_settings_numbers_change_the_decision(hass: HomeAssistant, service
     )
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
     await hass.async_block_till_done()
-    assert services["set_temperature"][-1].data["temperature"] == 23.0
+    assert services["set_temperature"][-1].data["temperature"] == 21.0
 
 
 async def test_switch_state_survives_restart(hass: HomeAssistant, services):
@@ -183,3 +183,21 @@ async def test_regression_2026_12_05_evening_forecast_keeps_the_days_high(
     await controller.async_evaluate()
     assert controller.last_inputs.forecast_high_c == 25.3
     assert controller.last_decision.mode != "heat"
+
+
+async def test_heating_switch_is_off_by_default_and_survives_restart(hass: HomeAssistant, services, forecast_high):
+    forecast_high["value"] = 12
+    set_ac(hass, temp=17)
+    set_house(hass)
+    hass.states.async_set("weather.home", "cloudy", {"temperature": 10})
+    entry = await setup_entry(hass, enabled=True)
+    heating = "switch.smart_climate_ac_heating"
+    assert hass.states.get(heating).state == "off"
+    assert not any(c.data["hvac_mode"] == "heat" for c in services["set_hvac_mode"])
+    await hass.services.async_call("switch", "turn_on", {"entity_id": heating}, blocking=True)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+    await hass.async_block_till_done()
+    assert services["set_hvac_mode"][-1].data["hvac_mode"] == "heat"
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(heating).state == "on"
