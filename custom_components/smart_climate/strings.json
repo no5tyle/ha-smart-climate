@@ -1,0 +1,157 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Smart Climate",
+        "description": "Choose the air conditioner and the sensors Smart Climate should use. Only the air conditioner is required; each extra sensor enables more of the rules.",
+        "data": {
+          "climate_entity": "Air conditioner",
+          "indoor_temperature_entity": "Indoor temperature",
+          "import_price_entity": "Import price",
+          "export_price_entity": "Export price",
+          "price_spike_entity": "Price spike",
+          "grid_power_entity": "Grid power",
+          "grid_power_invert": "Grid power is negative when importing",
+          "solar_power_entity": "Solar power",
+          "battery_level_entity": "Battery level",
+          "window_entities": "Windows",
+          "night_entities": "Night mode",
+          "weather_entity": "Weather forecast",
+          "outdoor_temperature_entity": "Outdoor temperature",
+          "notify_service": "Notifications",
+          "manual_hold_minutes": "Pause after a manual change",
+          "update_interval_minutes": "Check every",
+          "window_delay_seconds": "Window warning delay"
+        },
+        "data_description": {
+          "climate_entity": "The climate entity Smart Climate controls.",
+          "indoor_temperature_entity": "Optional. Leave empty to use the air conditioner's own reading.",
+          "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
+          "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
+          "price_spike_entity": "Optional binary sensor that is on during a price spike.",
+          "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
+          "solar_power_entity": "W or kW.",
+          "battery_level_entity": "Home battery charge in %.",
+          "window_entities": "Windows and doors. Any open stops runs Smart Climate started (except when paid to use power).",
+          "night_entities": "Switches that mean it is night. Any on: night range, and the AC is never switched on.",
+          "weather_entity": "Today's forecast high decides hot days and heating season.",
+          "outdoor_temperature_entity": "Optional. Leave empty to use the weather entity's current temperature.",
+          "notify_service": "Notify service for phone alerts, e.g. notify.mobile_app_your_phone.",
+          "manual_hold_minutes": "How long to leave the AC alone after someone changes it.",
+          "update_interval_minutes": "How often to re-check prices, solar and temperature.",
+          "window_delay_seconds": "Warn when a window has been open this long with the AC heating or cooling."
+        }
+      }
+    },
+    "abort": {
+      "already_configured": "Smart Climate is already set up for this air conditioner."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Smart Climate options",
+        "data": {
+          "climate_entity": "Air conditioner",
+          "indoor_temperature_entity": "Indoor temperature",
+          "import_price_entity": "Import price",
+          "export_price_entity": "Export price",
+          "price_spike_entity": "Price spike",
+          "grid_power_entity": "Grid power",
+          "grid_power_invert": "Grid power is negative when importing",
+          "solar_power_entity": "Solar power",
+          "battery_level_entity": "Battery level",
+          "window_entities": "Windows",
+          "night_entities": "Night mode",
+          "weather_entity": "Weather forecast",
+          "outdoor_temperature_entity": "Outdoor temperature",
+          "notify_service": "Notifications",
+          "manual_hold_minutes": "Pause after a manual change",
+          "update_interval_minutes": "Check every",
+          "window_delay_seconds": "Window warning delay"
+        },
+        "data_description": {
+          "climate_entity": "The climate entity Smart Climate controls.",
+          "indoor_temperature_entity": "Optional. Leave empty to use the air conditioner's own reading.",
+          "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
+          "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
+          "price_spike_entity": "Optional binary sensor that is on during a price spike.",
+          "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
+          "solar_power_entity": "W or kW.",
+          "battery_level_entity": "Home battery charge in %.",
+          "window_entities": "Windows and doors. Any open stops runs Smart Climate started (except when paid to use power).",
+          "night_entities": "Switches that mean it is night. Any on: night range, and the AC is never switched on.",
+          "weather_entity": "Today's forecast high decides hot days and heating season.",
+          "outdoor_temperature_entity": "Optional. Leave empty to use the weather entity's current temperature.",
+          "notify_service": "Notify service for phone alerts, e.g. notify.mobile_app_your_phone.",
+          "manual_hold_minutes": "How long to leave the AC alone after someone changes it.",
+          "update_interval_minutes": "How often to re-check prices, solar and temperature.",
+          "window_delay_seconds": "Warn when a window has been open this long with the AC heating or cooling."
+        }
+      }
+    }
+  },
+  "entity": {
+    "switch": {
+      "control": {
+        "name": "Control"
+      }
+    },
+    "sensor": {
+      "reason": {
+        "name": "Reason"
+      },
+      "rule": {
+        "name": "Rule",
+        "state": {
+          "no_temperature": "No indoor temperature",
+          "night_off": "Night, AC off",
+          "paid_to_import": "Paid to use power",
+          "window_open": "Window open",
+          "price_spike": "Price spike",
+          "price_spike_too_hot": "Price spike, too hot",
+          "price_spike_too_cold": "Price spike, too cold",
+          "spare_solar": "Spare solar",
+          "night_hold": "Night, holding range",
+          "cooling": "Cooling",
+          "heating": "Heating",
+          "comfortable": "Comfortable"
+        }
+      },
+      "paused_until": {
+        "name": "Paused until"
+      }
+    },
+    "button": {
+      "resume": {
+        "name": "Resume now"
+      }
+    },
+    "number": {
+      "day_min_c": {
+        "name": "Day minimum"
+      },
+      "day_max_c": {
+        "name": "Day maximum"
+      },
+      "night_min_c": {
+        "name": "Night minimum"
+      },
+      "night_max_c": {
+        "name": "Night maximum"
+      },
+      "spike_price": {
+        "name": "Spike price"
+      },
+      "surplus_kw": {
+        "name": "Solar surplus"
+      },
+      "heat_season_max_c": {
+        "name": "Heat only when forecast high below"
+      },
+      "no_heat_above_outdoor_c": {
+        "name": "No heating when outside above"
+      }
+    }
+  }
+}

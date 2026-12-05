@@ -6,11 +6,24 @@ on:
 
 jobs:
   engine:
+    name: Engine and helpers (no Home Assistant)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - run: pip install pytest
-      - run: pytest -v
+      - run: pip install pytest ruff
+      - run: ruff check .
+      - run: pytest -v tests
+
+  home-assistant:
+    name: Integration in Home Assistant
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install pytest-homeassistant-custom-component pytest-freezer
+      - run: pytest -v -p no:cacheprovider tests_ha

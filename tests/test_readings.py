@@ -1,0 +1,67 @@
+"""Tests for reading Home Assistant states in mixed units."""
+
+import pytest
+
+from readings import forecast_high_for_today, is_on, power_kw, price_per_kwh, temperature_c, to_float
+
+
+@pytest.mark.parametrize("state", ["unavailable", "unknown", None, "", "abc", "None"])
+def test_unusable_states_are_none(state):
+    assert to_float(state) is None
+
+
+@pytest.mark.parametrize(
+    ("state", "unit", "invert", "expected"),
+    [
+        ("0.418", "kW", False, 0.418),
+        ("1500", "W", False, 1.5),
+        ("-2500", "W", False, -2.5),
+        ("2", "kW", True, -2.0),
+        ("3", None, False, 3.0),
+    ],
+)
+def test_power(state, unit, invert, expected):
+    assert power_kw(state, unit, invert) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    ("state", "unit", "expected"),
+    [
+        ("0.4346775", "$/kWh", 0.4346775),
+        ("0.3175", "AUD/kWh", 0.3175),
+        ("43.5", "c/kWh", 0.435),
+        ("-28", "c/kWh", -0.28),
+        ("120", "$/MWh", 0.12),
+    ],
+)
+def test_price(state, unit, expected):
+    assert price_per_kwh(state, unit) == pytest.approx(expected)
+
+
+def test_temperature_fahrenheit():
+    assert temperature_c("77", "°F") == 25.0
+    assert temperature_c("21.8", "°C") == 21.8
+
+
+@pytest.mark.parametrize(("state", "expected"), [("on", True), ("open", True), ("off", False), ("unavailable", False)])
+def test_is_on(state, expected):
+    assert is_on(state) is expected
+
+
+def test_forecast_picks_today_not_yesterday():
+    """2026-12-05 00:12: the first daily entry was still yesterday's 16.8 °C."""
+    forecasts = [
+        {"datetime": "2026-12-04T01:30:00+00:00", "local_date": "2026-12-04", "temperature": 16.8},
+        {"datetime": "2026-12-05T01:30:00+00:00", "local_date": "2026-12-05", "temperature": 25.3},
+    ]
+    assert forecast_high_for_today(forecasts, "2026-12-05") == 25.3
+
+
+def test_forecast_falls_back_to_first_entry():
+    assert (
+        forecast_high_for_today([{"datetime": "2026-12-06T01:30:00+00:00", "temperature": 36.6}], "2026-12-05") == 36.6
+    )
+
+
+def test_forecast_empty():
+    assert forecast_high_for_today([], "2026-12-05") is None

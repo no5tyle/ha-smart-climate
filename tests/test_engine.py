@@ -8,6 +8,7 @@ they were seen.
 from dataclasses import replace
 
 import pytest
+
 from engine import Action, HvacMode, Inputs, Rule, Settings, decide
 
 BASE = Inputs(
@@ -35,16 +36,22 @@ def test_2026_12_05_paid_to_import_on_a_mild_day_cools_not_heats():
     The automation heated to 25 °C because the room was below the middle of the
     range. Hot vent air on a warm day was uncomfortable.
     """
-    d = run(import_price=-0.28, export_price=-0.10, grid_kw=2.0, indoor_c=21.5,
-            hvac_mode=HvacMode.COOL, owns_ac=True, forecast_high_c=25.3)
+    d = run(
+        import_price=-0.28,
+        export_price=-0.10,
+        grid_kw=2.0,
+        indoor_c=21.5,
+        hvac_mode=HvacMode.COOL,
+        owns_ac=True,
+        forecast_high_c=25.3,
+    )
     assert d.action == Action.RUN
     assert d.mode == HvacMode.COOL
     assert d.rule == Rule.PAID_TO_IMPORT
 
 
 def test_2026_12_05_paid_to_import_at_17_16_cools_not_heats():
-    d = run(import_price=-0.058, export_price=-0.05, grid_kw=1.0, indoor_c=21.6,
-            forecast_high_c=25.3)
+    d = run(import_price=-0.058, export_price=-0.05, grid_kw=1.0, indoor_c=21.6, forecast_high_c=25.3)
     assert d.mode == HvacMode.COOL
 
 
@@ -69,8 +76,11 @@ def test_never_heats_when_warm_outside_even_in_heating_season():
 
 @pytest.mark.parametrize("indoor", [15.0, 18.0, 20.0])
 def test_heating_never_aims_above_middle_of_range(indoor):
-    for scenario in [dict(), dict(import_price=-0.2, export_price=-0.1, grid_kw=1),
-                     dict(solar_kw=6, grid_kw=-5, battery_pct=98)]:
+    for scenario in [
+        dict(),
+        dict(import_price=-0.2, export_price=-0.1, grid_kw=1),
+        dict(solar_kw=6, grid_kw=-5, battery_pct=98),
+    ]:
         d = run(indoor_c=indoor, forecast_high_c=14, **scenario)
         if d.mode == HvacMode.HEAT:
             assert d.setpoint_c <= 23, (scenario, d)
@@ -80,8 +90,7 @@ def test_heating_never_aims_above_middle_of_range(indoor):
 
 
 def test_paid_to_import_runs_with_windows_open():
-    d = run(import_price=-0.05, export_price=-0.03, grid_kw=1.2, window_open=True,
-            indoor_c=24.5, forecast_high_c=33)
+    d = run(import_price=-0.05, export_price=-0.03, grid_kw=1.2, window_open=True, indoor_c=24.5, forecast_high_c=33)
     assert (d.action, d.mode, d.setpoint_c, d.fan) == (Action.RUN, HvacMode.COOL, 21.0, "high")
     assert "windows open" in d.reason
 
@@ -177,7 +186,12 @@ def test_pre_heats_in_winter_to_middle():
         (dict(indoor_c=24.0, owns_ac=True, hvac_mode=HvacMode.COOL), Action.OFF, None, None),
         (dict(indoor_c=24.5), Action.NONE, None, None),  # not ours, inside range
         (dict(indoor_c=20.5, forecast_high_c=15), Action.RUN, HvacMode.HEAT, 22.0),
-        (dict(indoor_c=21.6, forecast_high_c=15, owns_ac=True, hvac_mode=HvacMode.HEAT), Action.RUN, HvacMode.HEAT, 22.0),
+        (
+            dict(indoor_c=21.6, forecast_high_c=15, owns_ac=True, hvac_mode=HvacMode.HEAT),
+            Action.RUN,
+            HvacMode.HEAT,
+            22.0,
+        ),
         (dict(indoor_c=22.0, forecast_high_c=15, owns_ac=True, hvac_mode=HvacMode.HEAT), Action.OFF, None, None),
         (dict(indoor_c=20.0, forecast_high_c=31), Action.NONE, None, None),  # cool summer morning
     ],
@@ -204,11 +218,14 @@ def test_no_indoor_temperature_does_nothing():
 NIGHT = dict(night=True)
 
 
-@pytest.mark.parametrize("scenario", [
-    dict(indoor_c=27),
-    dict(import_price=-0.05, export_price=-0.02, grid_kw=1),
-    dict(indoor_c=17, forecast_high_c=12),
-])
+@pytest.mark.parametrize(
+    "scenario",
+    [
+        dict(indoor_c=27),
+        dict(import_price=-0.05, export_price=-0.02, grid_kw=1),
+        dict(indoor_c=17, forecast_high_c=12),
+    ],
+)
 def test_night_never_starts_the_ac(scenario):
     d = run(**NIGHT, **scenario)
     assert d.action == Action.NONE

@@ -136,11 +136,7 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
     mid = round((low + high) / 2)
 
     # Peak price with a low battery: tolerate a degree more each way.
-    stretched = (
-        i.import_price >= s.peak_price
-        and i.battery_pct is not None
-        and i.battery_pct < s.battery_low_pct
-    )
+    stretched = i.import_price >= s.peak_price and i.battery_pct is not None and i.battery_pct < s.battery_low_pct
     low_e = low - 1 if stretched else low
     high_e = high + 1 if stretched else high
 
@@ -204,21 +200,24 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
     # 6. Spare solar: battery nearly full and exporting plenty, or paying to export.
     exporting_kw = -i.grid_kw
     spare = i.solar_kw > s.min_solar_kw and (
-        (exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct)
-        or i.export_price < 0
+        (exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0
     )
     if spare and not i.night:
         if hot_day or t >= mid + 1:
             return run(
                 Rule.SPARE_SOLAR,
                 f"Pre-cooling on spare solar ({_fmt(round(exporting_kw, 1))} kW export)",
-                HvacMode.COOL, low, "high",
+                HvacMode.COOL,
+                low,
+                "high",
             )
         if heat_allowed and t <= mid - 1:
             return run(
                 Rule.SPARE_SOLAR,
                 f"Pre-heating on spare solar ({_fmt(round(exporting_kw, 1))} kW export)",
-                HvacMode.HEAT, mid, "high",
+                HvacMode.HEAT,
+                mid,
+                "high",
             )
 
     # 7. Night with the AC already running: let its thermostat hold the range.
@@ -237,9 +236,7 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
         return run(Rule.COOLING, f"Cooling to comfort{note}", HvacMode.COOL, high_e - s.hysteresis_c)
 
     # 9. Too cold, heating season only.
-    if heat_allowed and (
-        t < low_e or (i.owns_ac and i.hvac_mode == HvacMode.HEAT and t < low_e + s.hysteresis_c)
-    ):
+    if heat_allowed and (t < low_e or (i.owns_ac and i.hvac_mode == HvacMode.HEAT and t < low_e + s.hysteresis_c)):
         return run(Rule.HEATING, f"Heating to comfort{note}", HvacMode.HEAT, low_e + s.hysteresis_c)
 
     # 10. Comfortable.

@@ -4,8 +4,8 @@ Energy-aware control of a ducted (or any) air conditioner from Home Assistant:
 electricity prices, solar and battery, the forecast, open windows and the time of
 day, kept inside a comfort range you set.
 
-> **Status:** early development. The decision engine and its tests are in place;
-> the Home Assistant integration layer is next.
+> **Status:** early development (0.1.0). Working integration with a setup screen,
+> tested end to end in Home Assistant's test harness.
 
 ## What it does
 
@@ -34,24 +34,62 @@ ever chosen when **today's forecast high is 20 °C or below** and **it is under
 22 °C outside**, and it never aims above the **middle** of the comfort range.
 These are settings (`heat_season_max_c`, `no_heat_above_outdoor_c`).
 
+## In Home Assistant
+
+Set up under **Settings → Devices & services → Add integration → Smart Climate**. Only the
+air conditioner is required; each extra entity enables more rules:
+
+| Entity | Used for |
+|--------|----------|
+| Air conditioner (climate) | What it controls. Its current temperature is the indoor reading unless you pick a sensor |
+| Import / export price | Paid-to-import, price spikes, peak-price range widening ($/kWh or c/kWh) |
+| Price spike (binary sensor) | The retailer's spike flag |
+| Grid power, solar power, battery level | Spare-solar pre-cooling (W or kW; grid positive = importing, or tick the invert box) |
+| Windows | Stops runs it started when a window opens; warns when the AC runs with one open |
+| Night mode switches | Night range; never starts the AC at night |
+| Weather | Today's forecast high (hot days, heating season) and outdoor temperature |
+| Notify service | Phone notifications |
+
+It creates one device with:
+
+- **Control** switch: on, it drives the AC; off, it only shows what it would do. Starts off.
+- **Reason** sensor: what it is doing and why, with every input and the full decision as attributes.
+- **Rule** sensor: which rule applies (for automations and history).
+- **Paused until** sensor and **Resume now** button: after someone changes the AC by hand
+  (app, Apple Home, wall panel), it leaves the AC alone for 2 hours (configurable).
+- Comfort range numbers (day/night min/max) and threshold numbers (spike price, solar
+  surplus, heating-season and outdoor limits).
+- A diagnostics download with the configuration, latest inputs, decision and command history.
+
+It tells its own changes from manual ones by remembering what it asked for, because some
+AC integrations report changes later from the device with a fresh context.
+
 ## Layout
 
 ```
 custom_components/smart_climate/
-    engine.py        Pure-Python decision engine (no Home Assistant imports)
-tests/
-    test_engine.py   Scenario tests, including regressions from real runs
+    engine.py        Decision engine (pure Python)
+    tracker.py       Own-command vs manual-change tracking (pure Python)
+    readings.py      State parsing and unit conversion (pure Python)
+    controller.py    Reads entities, asks the engine, drives the AC, notifications
+    config_flow.py   Setup and options screens
+    switch.py number.py sensor.py button.py diagnostics.py
+tests/               Pure-Python tests, no Home Assistant needed
+tests_ha/            End-to-end tests in Home Assistant's test harness
 ```
 
 ## Development
 
 ```bash
-pip install pytest
-pytest
+pip install pytest ruff
+pytest                       # engine, tracker, readings
+ruff check .
+
+pip install pytest-homeassistant-custom-component pytest-freezer
+pytest -p no:cacheprovider tests_ha   # runs the integration inside Home Assistant
 ```
 
-The engine has no dependencies, so the tests run anywhere. Each bug found in real
-use gets a regression test named after the date it was seen.
+Each bug found in real use gets a regression test named after the date it was seen.
 
 ## Licence
 
@@ -60,10 +98,5 @@ An open licence may be chosen later.
 
 ## Roadmap
 
-- Home Assistant layer: config flow (pick the climate, price, solar, battery,
-  window, forecast and night-mode entities), an on/off switch, comfort and
-  threshold number entities, mode/reason sensors, diagnostics.
-- Own-command tracking so manual changes (app, Apple Home, wall panel) pause it
-  reliably without mistaking its own changes for manual ones.
 - Per-room control with zone temperature sensors and dampers.
 - Learning how fast the house heats and cools to time pre-cooling.

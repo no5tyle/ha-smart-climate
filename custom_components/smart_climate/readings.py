@@ -1,0 +1,82 @@
+"""Turn raw Home Assistant state strings into numbers the engine can use.
+
+Pure Python (no Home Assistant imports) so it can be unit tested.
+"""
+
+from __future__ import annotations
+
+UNAVAILABLE = {"unavailable", "unknown", "none", ""}
+
+_POWER_TO_KW = {"w": 0.001, "kw": 1.0, "mw": 1000.0}
+_PRICE_TO_DOLLARS = {
+    "$/kwh": 1.0,
+    "aud/kwh": 1.0,
+    "usd/kwh": 1.0,
+    "eur/kwh": 1.0,
+    "gbp/kwh": 1.0,
+    "c/kwh": 0.01,
+    "¢/kwh": 0.01,
+    "cents/kwh": 0.01,
+    "$/mwh": 0.001,
+    "aud/mwh": 0.001,
+}
+
+
+def to_float(state: str | None) -> float | None:
+    """A state string as a float, or None when unavailable or not a number."""
+    if state is None or str(state).strip().lower() in UNAVAILABLE:
+        return None
+    try:
+        return float(state)
+    except (TypeError, ValueError):
+        return None
+
+
+def power_kw(state: str | None, unit: str | None, invert: bool = False) -> float | None:
+    """A power reading in kW. Unknown units are assumed to be kW."""
+    value = to_float(state)
+    if value is None:
+        return None
+    factor = _POWER_TO_KW.get((unit or "kw").strip().lower(), 1.0)
+    value *= factor
+    return -value if invert else value
+
+
+def price_per_kwh(state: str | None, unit: str | None) -> float | None:
+    """A price in currency units per kWh (e.g. $/kWh). Unknown units are assumed $/kWh."""
+    value = to_float(state)
+    if value is None:
+        return None
+    return value * _PRICE_TO_DOLLARS.get((unit or "$/kwh").replace(" ", "").lower(), 1.0)
+
+
+def temperature_c(state: str | None, unit: str | None) -> float | None:
+    """A temperature in °C, converting from °F if needed."""
+    value = to_float(state)
+    if value is None:
+        return None
+    if unit and unit.strip().upper() in ("°F", "F"):
+        return round((value - 32) * 5 / 9, 1)
+    return value
+
+
+def is_on(state: str | None) -> bool:
+    """Whether a binary sensor, switch, input boolean or group is on (or open)."""
+    return str(state).lower() in ("on", "open", "true", "home")
+
+
+def forecast_high_for_today(forecasts: list[dict], today: str) -> float | None:
+    """Today's forecast high from a daily forecast list.
+
+    `today` is the local date as YYYY-MM-DD; each forecast's `datetime` is ISO
+    with an offset. Falls back to the first entry when none is dated today.
+    `local_date` should already be applied by the caller where possible: entries
+    may carry a `local_date` key that takes priority over parsing `datetime`.
+    """
+    if not forecasts:
+        return None
+    for entry in forecasts:
+        date = entry.get("local_date") or str(entry.get("datetime", ""))[:10]
+        if date == today:
+            return to_float(entry.get("temperature"))
+    return to_float(forecasts[0].get("temperature"))

@@ -1,0 +1,548 @@
+"""The Smart Climate controller: reads entities, asks the engine, drives the AC."""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable
+from dataclasses import asdict, replace
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, State, callback
+from homeassistant.helpers.event import (
+    async_call_later,
+    async_track_point_in_time,
+    async_track_state_change_event,
+    async_track_time_interval,
+)
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CONF_BATTERY,
+    CONF_CLIMATE,
+    CONF_EXPORT_PRICE,
+    CONF_GRID_INVERT,
+    CONF_GRID_POWER,
+    CONF_IMPORT_PRICE,
+    CONF_INDOOR_TEMP,
+    CONF_INTERVAL_MINUTES,
+    CONF_MANUAL_HOLD_MINUTES,
+    CONF_NIGHT,
+    CONF_NOTIFY,
+    CONF_OUTDOOR_TEMP,
+    CONF_PRICE_SPIKE,
+    CONF_SOLAR_POWER,
+    CONF_WEATHER,
+    CONF_WINDOW_DELAY_SECONDS,
+    CONF_WINDOWS,
+    DEBOUNCE_SECONDS,
+    DEFAULT_INTERVAL_MINUTES,
+    DEFAULT_MANUAL_HOLD_MINUTES,
+    DEFAULT_WINDOW_DELAY_SECONDS,
+    DOMAIN,
+    FORECAST_REFRESH_MINUTES,
+    NOTIFY_RULES,
+    STORAGE_VERSION,
+)
+from .engine import Action, Decision, HvacMode, Inputs, Rule, Settings, decide
+from .readings import forecast_high_for_today, is_on, power_kw, price_per_kwh, temperature_c, to_float
+from .tracker import AcState, CommandTracker
+
+_LOGGER = logging.getLogger(__name__)
+
+HEATING_COOLING = {"cool", "heat", "heat_cool", "dry"}
+
+
+class SmartClimateController:
+    """Owns the state of one Smart Climate config entry."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.options: dict[str, Any] = {**entry.data, **entry.options}
+        self.climate_id: str = self.options[CONF_CLIMATE]
+
+        self.enabled = False
+        self.settings = Settings()
+        self.tracker = CommandTracker()
+        self.owns_ac = False
+        self.hold_until: datetime | None = None
+
+        self.last_inputs: Inputs | None = None
+        self.last_decision: Decision | None = None
+        self.last_applied: str | None = None
+        self.last_evaluated: datetime | None = None
+
+        self._forecast_high: float | None = None
+        self._forecast_date: str | None = None
+        self._forecast_fetched: datetime | None = None
+
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
+        self._unsubs: list[CALLBACK_TYPE] = []
+        self._debounce: CALLBACK_TYPE | None = None
+        self._hold_timer: CALLBACK_TYPE | None = None
+        self._window_timer: CALLBACK_TYPE | None = None
+        self._window_warned = False
+        self._listeners: list[Callable[[], None]] = []
+        self._own_contexts: list[str] = []
+        self._notified_rule: Rule | None = None
+
+    # ------------------------------------------------------------------ setup
+
+    @property
+    def input_entities(self) -> list[str]:
+        """Every entity whose change should trigger a re-evaluation."""
+        ids = [
+            self.options.get(key)
+            for key in (
+                CONF_INDOOR_TEMP,
+                CONF_IMPORT_PRICE,
+                CONF_EXPORT_PRICE,
+                CONF_PRICE_SPIKE,
+                CONF_GRID_POWER,
+                CONF_SOLAR_POWER,
+                CONF_BATTERY,
+                CONF_OUTDOOR_TEMP,
+            )
+        ]
+        ids += self.options.get(CONF_WINDOWS) or []
+        ids += self.options.get(CONF_NIGHT) or []
+        return [i for i in ids if i]
+
+    async def async_start(self) -> None:
+        """Restore saved state and start listening."""
+        saved = await self._store.async_load() or {}
+        self.owns_ac = bool(saved.get("owns_ac", False))
+        if hold := saved.get("hold_until"):
+            parsed = dt_util.parse_datetime(hold)
+            if parsed and parsed > dt_util.utcnow():
+                self.hold_until = parsed
+                self._schedule_hold_end()
+        if cmd := saved.get("last_command"):
+            self.tracker.record(cmd["mode"], cmd.get("setpoint"), cmd.get("fan"), cmd.get("at", 0))
+
+        # Only the decision-relevant inputs; noisy power sensors are read on the timer.
+        triggers = [
+            self.options.get(CONF_IMPORT_PRICE),
+            self.options.get(CONF_PRICE_SPIKE),
+            *(self.options.get(CONF_WINDOWS) or []),
+            *(self.options.get(CONF_NIGHT) or []),
+        ]
+        triggers = [t for t in triggers if t]
+        if triggers:
+            self._unsubs.append(async_track_state_change_event(self.hass, triggers, self._on_input_change))
+        self._unsubs.append(async_track_state_change_event(self.hass, [self.climate_id], self._on_climate_change))
+        if windows := self.options.get(CONF_WINDOWS):
+            self._unsubs.append(async_track_state_change_event(self.hass, windows, self._on_window_change))
+        interval = timedelta(minutes=self.options.get(CONF_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES))
+        self._unsubs.append(async_track_time_interval(self.hass, self._on_interval, interval))
+
+    async def async_stop(self) -> None:
+        """Stop listening and save state."""
+        for unsub in self._unsubs:
+            unsub()
+        self._unsubs.clear()
+        for timer in (self._debounce, self._hold_timer, self._window_timer):
+            if timer:
+                timer()
+        await self._async_save()
+
+    async def _async_save(self) -> None:
+        cmd = self.tracker.last
+        await self._store.async_save(
+            {
+                "owns_ac": self.owns_ac,
+                "hold_until": self.hold_until.isoformat() if self.hold_until else None,
+                "last_command": asdict(cmd) if cmd else None,
+            }
+        )
+
+    # ------------------------------------------------------------ listeners
+
+    def add_listener(self, update: Callable[[], None]) -> Callable[[], None]:
+        """Register an entity to be told when the controller's state changes."""
+        self._listeners.append(update)
+
+        def remove() -> None:
+            if update in self._listeners:
+                self._listeners.remove(update)
+
+        return remove
+
+    @callback
+    def _notify_listeners(self) -> None:
+        for update in list(self._listeners):
+            update()
+
+    @callback
+    def _on_input_change(self, event: Event[EventStateChangedData]) -> None:
+        self.schedule_evaluate()
+
+    async def _on_interval(self, now: datetime) -> None:
+        await self.async_evaluate()
+
+    @callback
+    def schedule_evaluate(self, delay: float = DEBOUNCE_SECONDS) -> None:
+        """Evaluate soon, batching bursts of changes."""
+        if self._debounce:
+            self._debounce()
+
+        async def _run(_now: datetime) -> None:
+            self._debounce = None
+            await self.async_evaluate()
+
+        self._debounce = async_call_later(self.hass, delay, _run)
+
+    # ------------------------------------------------------------ settings
+
+    async def async_set_enabled(self, enabled: bool) -> None:
+        """Turn Smart Climate's control of the AC on or off."""
+        self.enabled = enabled
+        self._notified_rule = None
+        if not enabled:
+            self.owns_ac = False
+            self.tracker.forget()
+            self._clear_hold()
+        await self._async_save()
+        self._notify_listeners()
+        if enabled:
+            await self.async_evaluate()
+
+    def set_setting(self, key: str, value: float) -> None:
+        """Change one engine setting (from a number entity)."""
+        self.settings = replace(self.settings, **{key: float(value)})
+        self.schedule_evaluate(delay=1)
+
+    async def async_resume(self) -> None:
+        """End a manual-override pause now."""
+        self._clear_hold()
+        await self._async_save()
+        self._notify_listeners()
+        await self.async_evaluate()
+
+    # ------------------------------------------------------------- inputs
+
+    def _state(self, entity_id: str | None) -> State | None:
+        return self.hass.states.get(entity_id) if entity_id else None
+
+    def _unit(self, state: State | None) -> str | None:
+        return state.attributes.get(ATTR_UNIT_OF_MEASUREMENT) if state else None
+
+    async def _async_forecast_high(self) -> float | None:
+        weather = self.options.get(CONF_WEATHER)
+        if not weather:
+            return None
+        today = dt_util.now().date().isoformat()
+        fresh = self._forecast_fetched and dt_util.utcnow() - self._forecast_fetched < timedelta(
+            minutes=FORECAST_REFRESH_MINUTES
+        )
+        if fresh and self._forecast_date == today:
+            return self._forecast_high
+        try:
+            response = await self.hass.services.async_call(
+                "weather",
+                "get_forecasts",
+                {"entity_id": weather, "type": "daily"},
+                blocking=True,
+                return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001 - a missing forecast must not stop control
+            _LOGGER.debug("Forecast unavailable from %s: %s", weather, err)
+            return self._forecast_high if self._forecast_date == today else None
+        forecasts = ((response or {}).get(weather) or {}).get("forecast") or []
+        for entry in forecasts:
+            parsed = dt_util.parse_datetime(str(entry.get("datetime", "")))
+            if parsed:
+                entry["local_date"] = dt_util.as_local(parsed).date().isoformat()
+        self._forecast_high = forecast_high_for_today(forecasts, today)
+        self._forecast_date = today
+        self._forecast_fetched = dt_util.utcnow()
+        return self._forecast_high
+
+    async def async_gather_inputs(self) -> Inputs:
+        """Read every configured entity into an engine snapshot."""
+        o = self.options
+        climate = self._state(self.climate_id)
+        indoor_state = self._state(o.get(CONF_INDOOR_TEMP))
+        if indoor_state is not None:
+            indoor = temperature_c(indoor_state.state, self._unit(indoor_state))
+        else:
+            indoor = to_float(climate.attributes.get("current_temperature")) if climate else None
+
+        try:
+            mode = HvacMode(climate.state) if climate else HvacMode.OFF
+        except ValueError:
+            mode = HvacMode.OFF
+
+        imp = self._state(o.get(CONF_IMPORT_PRICE))
+        exp = self._state(o.get(CONF_EXPORT_PRICE))
+        grid = self._state(o.get(CONF_GRID_POWER))
+        solar = self._state(o.get(CONF_SOLAR_POWER))
+        battery = self._state(o.get(CONF_BATTERY))
+        spike = self._state(o.get(CONF_PRICE_SPIKE))
+        outdoor = self._state(o.get(CONF_OUTDOOR_TEMP))
+        if outdoor is None and (weather := self._state(o.get(CONF_WEATHER))):
+            outdoor_c = to_float(weather.attributes.get("temperature"))
+        else:
+            outdoor_c = temperature_c(outdoor.state, self._unit(outdoor)) if outdoor else None
+
+        defaults = Inputs(indoor_c=None)
+        import_price = price_per_kwh(imp.state, self._unit(imp)) if imp else None
+        export_price = price_per_kwh(exp.state, self._unit(exp)) if exp else None
+        grid_kw = power_kw(grid.state, self._unit(grid), bool(o.get(CONF_GRID_INVERT))) if grid else None
+        solar_kw = power_kw(solar.state, self._unit(solar)) if solar else None
+
+        return Inputs(
+            indoor_c=indoor,
+            hvac_mode=mode,
+            import_price=import_price if import_price is not None else defaults.import_price,
+            export_price=export_price if export_price is not None else defaults.export_price,
+            grid_kw=grid_kw if grid_kw is not None else 0.0,
+            solar_kw=solar_kw if solar_kw is not None else 0.0,
+            battery_pct=to_float(battery.state) if battery else None,
+            price_spike=is_on(spike.state) if spike else False,
+            window_open=any(is_on(s.state) for s in map(self._state, o.get(CONF_WINDOWS) or []) if s),
+            night=any(is_on(s.state) for s in map(self._state, o.get(CONF_NIGHT) or []) if s),
+            forecast_high_c=await self._async_forecast_high(),
+            outdoor_c=outdoor_c,
+            owns_ac=self.owns_ac,
+        )
+
+    # ------------------------------------------------------------ decisions
+
+    @property
+    def on_hold(self) -> bool:
+        return self.hold_until is not None and self.hold_until > dt_util.utcnow()
+
+    async def async_evaluate(self) -> None:
+        """Decide, and act if Smart Climate is enabled and not paused."""
+        inputs = await self.async_gather_inputs()
+        decision = decide(inputs, self.settings)
+        self.last_inputs, self.last_decision = inputs, decision
+        self.last_evaluated = dt_util.utcnow()
+
+        if self.enabled and not self.on_hold:
+            await self._async_apply(decision, inputs)
+            if decision.rule != self._notified_rule:
+                self._notified_rule = decision.rule
+                await self._async_notify_decision(decision, inputs)
+        self._notify_listeners()
+
+    def _context(self) -> Context:
+        ctx = Context()
+        self._own_contexts = [*self._own_contexts[-19:], ctx.id]
+        return ctx
+
+    async def _async_apply(self, d: Decision, i: Inputs) -> None:
+        climate = self._state(self.climate_id)
+        if climate is None or climate.state in ("unavailable", "unknown"):
+            return
+        now = dt_util.utcnow().timestamp()
+
+        if d.action == Action.RUN and d.mode is not None:
+            setpoint = climate.attributes.get("temperature")
+            fan = climate.attributes.get("fan_mode")
+            fan_modes = climate.attributes.get("fan_modes") or []
+            want_fan = d.fan if d.fan in fan_modes else None
+            needs_mode = climate.state != d.mode
+            needs_temp = d.setpoint_c is not None and (
+                to_float(setpoint) is None or abs(float(setpoint) - d.setpoint_c) >= 0.25
+            )
+            needs_fan = want_fan is not None and fan != want_fan
+            if needs_mode or needs_temp or needs_fan:
+                self.tracker.record(d.mode, d.setpoint_c, want_fan or fan, now)
+            if needs_mode:
+                await self._call("climate", "set_hvac_mode", {"hvac_mode": d.mode})
+            if needs_mode or needs_temp:
+                await self._call("climate", "set_temperature", {"temperature": d.setpoint_c})
+            if needs_fan:
+                await self._call("climate", "set_fan_mode", {"fan_mode": want_fan})
+            if needs_mode or needs_temp or needs_fan:
+                self.owns_ac = True
+                self.last_applied = f"{d.mode} {d.setpoint_c:g} °C{' fan ' + want_fan if want_fan else ''}"
+                await self._async_save()
+
+        elif d.action == Action.FAN_ONLY and climate.state != "fan_only":
+            self.tracker.record("fan_only", None, None, now)
+            await self._call("climate", "set_hvac_mode", {"hvac_mode": "fan_only"})
+            self.owns_ac = True
+            self.last_applied = "fan only"
+            await self._async_save()
+
+        elif d.action == Action.OFF and climate.state != "off":
+            self.tracker.record("off", None, None, now)
+            await self._call("climate", "set_hvac_mode", {"hvac_mode": "off"})
+            self.owns_ac = False
+            self.last_applied = "off"
+            await self._async_save()
+
+    async def _call(self, domain: str, service: str, data: dict[str, Any]) -> None:
+        try:
+            await self.hass.services.async_call(
+                domain, service, {"entity_id": self.climate_id, **data}, blocking=True, context=self._context()
+            )
+        except Exception as err:  # noqa: BLE001 - log and carry on; the next run retries
+            _LOGGER.warning("Smart Climate could not call %s.%s on %s: %s", domain, service, self.climate_id, err)
+
+    # ------------------------------------------------------- manual override
+
+    @callback
+    def _on_climate_change(self, event: Event[EventStateChangedData]) -> None:
+        old, new = event.data["old_state"], event.data["new_state"]
+        if new is not None and (old is None or old.state != new.state):
+            self._check_window_warning()
+        if not self.enabled or new is None or new.state in ("unavailable", "unknown"):
+            return
+        if old is not None and old.state in ("unavailable", "unknown"):
+            return
+        new_ac = _ac_state(new)
+        if old is not None and _ac_state(old) == new_ac:
+            return  # only the reading changed (e.g. current temperature)
+        if new.context.id in self._own_contexts:
+            return
+        if self.tracker.is_manual_change(new_ac, dt_util.utcnow().timestamp()):
+            self._start_hold()
+
+    @callback
+    def _start_hold(self) -> None:
+        minutes = self.options.get(CONF_MANUAL_HOLD_MINUTES, DEFAULT_MANUAL_HOLD_MINUTES)
+        self.hold_until = dt_util.utcnow() + timedelta(minutes=minutes)
+        self.owns_ac = False
+        self.tracker.forget()
+        self._schedule_hold_end()
+        self.hass.async_create_task(self._async_save())
+        _LOGGER.info("Smart Climate: manual change to %s, pausing until %s", self.climate_id, self.hold_until)
+        self._notify_listeners()
+
+    @callback
+    def _schedule_hold_end(self) -> None:
+        if self._hold_timer:
+            self._hold_timer()
+
+        async def _end(_now: datetime) -> None:
+            self._hold_timer = None
+            self.hold_until = None
+            await self._async_save()
+            self._notify_listeners()
+            await self.async_evaluate()
+
+        if self.hold_until:
+            self._hold_timer = async_track_point_in_time(self.hass, _end, self.hold_until)
+
+    @callback
+    def _clear_hold(self) -> None:
+        if self._hold_timer:
+            self._hold_timer()
+            self._hold_timer = None
+        self.hold_until = None
+
+    # --------------------------------------------------------- notifications
+
+    async def _async_notify(self, title: str, message: str) -> None:
+        service = self.options.get(CONF_NOTIFY)
+        if not service:
+            return
+        service = service.removeprefix("notify.")
+        try:
+            await self.hass.services.async_call("notify", service, {"title": title, "message": message}, blocking=False)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Smart Climate could not notify via notify.%s: %s", service, err)
+
+    async def _async_notify_decision(self, d: Decision, i: Inputs) -> None:
+        if d.rule == Rule.PAID_TO_IMPORT and d.action == Action.RUN:
+            message = (
+                f"Power is {i.import_price * 100:.1f} c/kWh, so you're paid to import: running the AC "
+                f"({d.mode} to {d.setpoint_c:g} °C){' even though windows are open' if i.window_open else ''}."
+            )
+        elif d.rule.value in NOTIFY_RULES:
+            message = f"{d.reason}."
+        elif d.rule == Rule.WINDOW_OPEN and d.action == Action.OFF:
+            message = "Turned the AC off: a window is open."
+        else:
+            return
+        await self._async_notify("Smart Climate", message)
+
+    # --------------------------------------------------------- window warning
+
+    @callback
+    def _on_window_change(self, event: Event[EventStateChangedData]) -> None:
+        self._check_window_warning()
+
+    @callback
+    def _check_window_warning(self) -> None:
+        """Warn once when the AC heats or cools with a window open for a while."""
+        windows = [s for s in map(self._state, self.options.get(CONF_WINDOWS) or []) if s]
+        open_names = [s.name for s in windows if is_on(s.state)]
+        climate = self._state(self.climate_id)
+        running = climate is not None and climate.state in HEATING_COOLING
+        if not open_names or not running:
+            self._window_warned = False
+            if self._window_timer:
+                self._window_timer()
+                self._window_timer = None
+            return
+        if self._window_warned or self._window_timer:
+            return
+
+        async def _warn(_now: datetime) -> None:
+            self._window_timer = None
+            still_open = [
+                s.name for s in map(self._state, self.options.get(CONF_WINDOWS) or []) if s and is_on(s.state)
+            ]
+            c = self._state(self.climate_id)
+            if not still_open or c is None or c.state not in HEATING_COOLING:
+                return
+            deliberate = (
+                self.enabled and self.owns_ac and self.last_decision and self.last_decision.rule == Rule.PAID_TO_IMPORT
+            )
+            if deliberate:
+                return
+            self._window_warned = True
+            await self._async_notify(
+                "AC on with a window open",
+                f"{', '.join(still_open)} open while the AC is in {c.state.replace('_', ' ')} mode.",
+            )
+
+        delay = self.options.get(CONF_WINDOW_DELAY_SECONDS, DEFAULT_WINDOW_DELAY_SECONDS)
+        self._window_timer = async_call_later(self.hass, delay, _warn)
+
+    # ------------------------------------------------------------ reporting
+
+    def snapshot(self) -> dict[str, Any]:
+        """Everything worth seeing in diagnostics or sensor attributes."""
+        d = self.last_decision
+        return {
+            "enabled": self.enabled,
+            "on_hold": self.on_hold,
+            "hold_until": self.hold_until.isoformat() if self.hold_until else None,
+            "owns_ac": self.owns_ac,
+            "last_evaluated": self.last_evaluated.isoformat() if self.last_evaluated else None,
+            "last_applied": self.last_applied,
+            "settings": asdict(self.settings),
+            "inputs": {k: (v.value if hasattr(v, "value") else v) for k, v in asdict(self.last_inputs).items()}
+            if self.last_inputs
+            else None,
+            "decision": {
+                "action": d.action.value,
+                "rule": d.rule.value,
+                "reason": d.reason,
+                "mode": d.mode.value if d.mode else None,
+                "setpoint_c": d.setpoint_c,
+                "fan": d.fan,
+                **d.details,
+            }
+            if d
+            else None,
+            "last_command": asdict(self.tracker.last) if self.tracker.last else None,
+        }
+
+
+def _ac_state(state: State) -> AcState:
+    return AcState(
+        mode=state.state,
+        setpoint=to_float(state.attributes.get("temperature")),
+        fan=state.attributes.get("fan_mode"),
+    )
