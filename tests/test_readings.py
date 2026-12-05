@@ -1,8 +1,10 @@
 """Tests for reading Home Assistant states in mixed units."""
 
+from datetime import UTC, datetime
+
 import pytest
 
-from readings import forecast_high_for_today, is_on, power_kw, price_per_kwh, temperature_c, to_float
+from readings import forecast_high_for_today, is_on, power_kw, price_ahead, price_per_kwh, temperature_c, to_float
 
 
 @pytest.mark.parametrize("state", ["unavailable", "unknown", None, "", "abc", "None"])
@@ -65,3 +67,32 @@ def test_forecast_falls_back_to_first_entry():
 
 def test_forecast_empty():
     assert forecast_high_for_today([], "2026-12-05") is None
+
+
+AMBER = [
+    {"per_kwh": 0.02, "start_time": "2026-12-06T05:00:01+00:00"},
+    {"per_kwh": 0.93, "start_time": "2026-12-06T08:00:01+00:00"},
+    {"per_kwh": 11.18, "start_time": "2026-12-06T08:30:01+00:00"},
+    {"per_kwh": 14.38, "start_time": "2026-12-06T09:00:01+00:00"},
+    {"per_kwh": "bad", "start_time": "2026-12-06T06:00:01+00:00"},
+    {"per_kwh": 0.5, "start_time": "not a date"},
+]
+NOW = datetime(2026, 12, 6, 6, 30, tzinfo=UTC)  # 17:00 in Adelaide
+
+
+def test_price_ahead_finds_the_highest_price_in_the_window():
+    price, at = price_ahead(AMBER, NOW, 3)
+    assert price == 14.38
+    assert at == datetime(2026, 12, 6, 9, 0, 1, tzinfo=UTC)
+
+
+def test_price_ahead_respects_the_window():
+    assert price_ahead(AMBER, NOW, 2.5)[0] == 11.18
+    assert price_ahead(AMBER, NOW, 2)[0] == 0.93
+    assert price_ahead(AMBER, NOW, 1) == (None, None)
+
+
+def test_price_ahead_ignores_the_past_and_empty_lists():
+    assert price_ahead(AMBER, datetime(2026, 12, 6, 10, tzinfo=UTC), 3) == (None, None)
+    assert price_ahead([], NOW, 3) == (None, None)
+    assert price_ahead([{"price": 0.4, "start": "2026-12-06T07:00:00+00:00"}], NOW, 3)[0] == 0.4

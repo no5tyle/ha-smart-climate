@@ -8,7 +8,7 @@ from homeassistant.core import HomeAssistant
 
 from .controller import SmartClimateController
 
-PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BUTTON]
+PLATFORMS: list[Platform] = [Platform.SWITCH, Platform.NUMBER, Platform.SENSOR, Platform.BUTTON, Platform.TIME]
 
 type SmartClimateConfigEntry = ConfigEntry[SmartClimateController]
 

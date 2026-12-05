@@ -5,6 +5,8 @@ Pure Python (no Home Assistant imports) so it can be unit tested.
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
+
 UNAVAILABLE = {"unavailable", "unknown", "none", ""}
 
 _POWER_TO_KW = {"w": 0.001, "kw": 1.0, "mw": 1000.0}
@@ -80,3 +82,27 @@ def forecast_high_for_today(forecasts: list[dict], today: str) -> float | None:
         if date == today:
             return to_float(entry.get("temperature"))
     return to_float(forecasts[0].get("temperature"))
+
+
+def price_ahead(forecasts: list[dict], now: datetime, hours: float) -> tuple[float | None, datetime | None]:
+    """The highest forecast price starting within `hours` of `now`, and when it starts.
+
+    Reads the Amber format (`per_kwh`, `start_time`) and common alternatives
+    (`price`/`value`, `start`/`datetime`). Prices are taken as $/kWh. `now` must be
+    timezone-aware; the returned start time is too.
+    """
+    best: float | None = None
+    best_at: datetime | None = None
+    horizon = now + timedelta(hours=hours)
+    for entry in forecasts or []:
+        price = to_float(next((entry[k] for k in ("per_kwh", "price", "value") if k in entry), None))
+        raw = next((entry[k] for k in ("start_time", "start", "datetime") if k in entry), None)
+        try:
+            start = datetime.fromisoformat(str(raw))
+        except ValueError:
+            continue
+        if price is None or start.tzinfo is None or not now < start <= horizon:
+            continue
+        if best is None or price > best:
+            best, best_at = price, start
+    return best, best_at

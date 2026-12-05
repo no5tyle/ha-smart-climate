@@ -213,7 +213,7 @@ def test_comfort_band(changes, action, mode, setpoint):
 def test_peak_price_with_low_battery_widens_range():
     assert run(import_price=0.45, battery_pct=20, indoor_c=25.5).action == Action.NONE
     d = run(import_price=0.45, battery_pct=20, indoor_c=26.5)
-    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0)  # widening delays the start, not the target
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 25.0)  # peak price: coasting, just enough
     assert "widened" in d.reason
 
 
@@ -291,7 +291,6 @@ def test_custom_settings_are_used():
         dict(indoor_c=24, owns_ac=True, hvac_mode=HvacMode.COOL),  # still cooling down
         dict(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=24),  # paid to import
         dict(solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=35, indoor_c=24),  # spare solar
-        dict(import_price=0.45, battery_pct=20, indoor_c=26.5),  # widened range
     ],
 )
 def test_cooling_always_aims_for_bottom_of_range(scenario):
@@ -316,3 +315,119 @@ def test_heating_is_off_by_default(indoor, forecast):
     ]:
         d = run(indoor_c=indoor, forecast_high_c=forecast, outdoor_c=10, **scenario)
         assert d.mode != HvacMode.HEAT, (scenario, d)
+
+
+# --- Evening wind-down -----------------------------------------------------------------------
+
+EVENING = dict(after_off_time=True)
+
+
+def test_evening_switches_off_our_run():
+    d = run(**EVENING, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24)
+    assert (d.action, d.rule) == (Action.OFF, Rule.EVENING_OFF)
+
+
+def test_evening_does_not_start_even_when_warm():
+    d = run(**EVENING, indoor_c=27)
+    assert (d.action, d.rule) == (Action.NONE, Rule.EVENING_OFF)
+
+
+def test_evening_leaves_your_run_alone():
+    assert run(**EVENING, hvac_mode=HvacMode.COOL, indoor_c=24).action == Action.NONE
+
+
+def test_evening_still_blasts_when_paid_to_import():
+    d = run(**EVENING, import_price=-0.2, export_price=-0.1, grid_kw=1, indoor_c=24)
+    assert (d.rule, d.mode, d.setpoint_c, d.fan) == (Rule.PAID_TO_IMPORT, HvacMode.COOL, 21.0, "high")
+
+
+def test_evening_spike_drops_your_run_to_fan_but_never_starts():
+    assert run(**EVENING, import_price=12, hvac_mode=HvacMode.COOL, indoor_c=24).action == Action.FAN_ONLY
+    assert run(**EVENING, import_price=12, indoor_c=29).action == Action.NONE
+
+
+# --- Coasting as solar fades ------------------------------------------------------------------
+
+ON_BATTERY = dict(battery_kw=2.5, solar_kw=0.4)
+
+
+def test_on_battery_stops_our_run_once_inside_the_range():
+    d = run(**ON_BATTERY, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=23.5)
+    assert (d.action, d.rule) == (Action.OFF, Rule.COASTING)
+
+
+def test_on_battery_cools_just_enough_when_too_warm():
+    d = run(**ON_BATTERY, indoor_c=25.6)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 24.0)
+    assert "on battery" in d.reason
+
+
+def test_on_battery_does_not_start_inside_the_range():
+    assert run(**ON_BATTERY, indoor_c=24.8).action == Action.NONE
+
+
+def test_charging_battery_keeps_cooling_to_the_bottom():
+    d = run(battery_kw=-3.0, solar_kw=6, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=23.5)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0)
+
+
+# --- Forecast-aware pre-cooling ---------------------------------------------------------------
+
+SPIKE_AHEAD = dict(price_ahead_max=11.18, price_ahead_at="19:00")
+
+
+def test_2026_12_06_pre_cools_on_cheap_power_before_evening_spike():
+    """Amber forecast for 6 Dec: ~0 c/kWh 10:00–15:30, then $11–14/kWh from 19:00."""
+    d = run(**SPIKE_AHEAD, import_price=0.02, battery_kw=-2.0, solar_kw=6, forecast_high_c=29, indoor_c=23)
+    assert (d.rule, d.mode, d.setpoint_c, d.fan) == (Rule.PRE_COOL, HvacMode.COOL, 21.0, "high")
+    assert "19:00" in d.reason
+
+
+def test_pre_cool_on_spare_solar_before_expensive_evening():
+    d = run(**SPIKE_AHEAD, solar_kw=7, grid_kw=-5, battery_pct=97, forecast_high_c=27, indoor_c=23)
+    assert d.rule == Rule.PRE_COOL
+
+
+def test_no_pre_cool_on_cheap_grid_when_it_would_drain_the_battery():
+    d = run(**SPIKE_AHEAD, import_price=0.05, battery_kw=1.5, forecast_high_c=29, indoor_c=23)
+    assert d.rule != Rule.PRE_COOL
+
+
+def test_no_pre_cool_on_a_mild_day_when_already_cool():
+    d = run(**SPIKE_AHEAD, import_price=0.02, forecast_high_c=24, indoor_c=22)
+    assert d.action == Action.NONE
+
+
+def test_no_pre_cool_without_an_expensive_period_ahead():
+    d = run(price_ahead_max=0.25, import_price=0.02, forecast_high_c=29, indoor_c=23)
+    assert d.rule != Rule.PRE_COOL
+
+
+def test_never_pre_cools_at_night():
+    assert run(**SPIKE_AHEAD, night=True, import_price=0.02, indoor_c=25).action == Action.NONE
+
+
+# --- Cooler outside ----------------------------------------------------------------------------
+
+
+def test_cooler_outside_stops_our_run():
+    d = run(outdoor_c=17, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24)
+    assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
+
+
+def test_cooler_outside_does_not_start_the_ac():
+    assert run(outdoor_c=18, indoor_c=25.5).action == Action.NONE
+
+
+def test_cooler_outside_still_cools_when_very_hot_inside():
+    assert run(outdoor_c=20, indoor_c=27).mode == HvacMode.COOL
+
+
+def test_spare_solar_pre_cool_wins_over_cooler_outside():
+    d = run(outdoor_c=19, solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=36, indoor_c=24)
+    assert d.rule == Rule.SPARE_SOLAR
+
+
+def test_cooler_outside_does_not_block_heating_on_a_cold_day():
+    d = heat(outdoor_c=10, indoor_c=17, forecast_high_c=12)
+    assert d.mode == HvacMode.HEAT

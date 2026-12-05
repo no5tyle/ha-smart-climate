@@ -201,3 +201,66 @@ async def test_heating_switch_is_off_by_default_and_survives_restart(hass: HomeA
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(heating).state == "on"
+
+
+async def test_evening_off_time_switches_off_your_run(hass: HomeAssistant, services, freezer):
+    set_ac(hass, mode="cool", temp=23.5, setpoint=22)
+    set_house(hass)
+    await setup_entry(hass, enabled=True)
+    assert hass.states.get("time.smart_climate_ac_evening_off_time").state == "18:00:00"
+    freezer.move_to("2026-12-06T18:00:00+10:30")
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert services["set_hvac_mode"][-1].data == {"entity_id": CLIMATE, "hvac_mode": "off"}
+    assert "off for the evening" in services["notify"][-1].data["message"]
+    set_ac(hass, mode="off", temp=23.5, setpoint=22)
+    set_ac(hass, mode="off", temp=27, setpoint=22)
+    entry = hass.config_entries.async_entries("smart_climate")[0]
+    await entry.runtime_data.async_evaluate()
+    assert hass.states.get(RULE).state == "evening_off"
+    assert services["set_hvac_mode"][-1].data["hvac_mode"] == "off"  # not started again
+
+
+async def test_evening_off_can_be_switched_off(hass: HomeAssistant, services, freezer):
+    set_ac(hass, mode="cool", temp=23.5, setpoint=22)
+    set_house(hass)
+    await setup_entry(hass, enabled=True)
+    await hass.services.async_call(
+        "switch", "turn_off", {"entity_id": "switch.smart_climate_ac_evening_off"}, blocking=True
+    )
+    calls = len(services["set_hvac_mode"])
+    freezer.move_to("2026-12-06T18:00:00+10:30")
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert all(c.data["hvac_mode"] != "off" for c in services["set_hvac_mode"][calls:])
+
+
+async def test_pre_cools_from_price_forecast(hass: HomeAssistant, services, forecast_high):
+    """Cheap midday power with a $11/kWh period forecast for 14:30."""
+    from custom_components.smart_climate.const import CONF_PRICE_FORECAST
+
+    forecast_high["value"] = 29
+    set_ac(hass, temp=23)
+    set_house(hass, price=0.02)
+    hass.states.async_set(
+        "sensor.price_forecast",
+        "0.02",
+        {
+            "forecasts": [
+                {"per_kwh": 0.02, "start_time": "2026-12-06T01:30:01+00:00"},
+                {"per_kwh": 11.18, "start_time": "2026-12-06T04:00:01+00:00"},
+                {"per_kwh": 0.30, "start_time": "2026-12-06T09:00:01+00:00"},
+            ]
+        },
+    )
+    entry = await setup_entry(hass)
+    hass.config_entries.async_update_entry(
+        entry, options={**entry.options, CONF_PRICE_FORECAST: "sensor.price_forecast"}
+    )
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.smart_climate_ac_control"}, blocking=True)
+    await hass.async_block_till_done()
+    assert hass.states.get(RULE).state == "pre_cool"
+    assert hass.states.get(REASON).state.startswith("Pre-cooling on cheap power (2 c/kWh) before 1118 c/kWh at 14:30")
+    assert services["set_temperature"][-1].data["temperature"] == 21.0
+    assert "Pre-cooling" in services["notify"][-1].data["message"]

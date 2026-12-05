@@ -45,6 +45,17 @@ def auto_enable_custom_integrations(enable_custom_integrations):
     return
 
 
+# Midday in Strathalbyn, so the evening rule only applies where a test asks for it.
+MIDDAY = "2026-12-06T12:00:00+10:30"
+
+
+@pytest.fixture(autouse=True)
+async def strathalbyn_midday(hass: HomeAssistant, freezer):
+    await hass.config.async_set_time_zone("Australia/Adelaide")
+    hass.config.latitude, hass.config.longitude = -35.26, 138.89
+    freezer.move_to(MIDDAY)
+
+
 def set_ac(hass: HomeAssistant, mode: str = "off", temp: float = 23.0, setpoint: float | None = 22.0, fan="auto"):
     hass.states.async_set(
         CLIMATE,

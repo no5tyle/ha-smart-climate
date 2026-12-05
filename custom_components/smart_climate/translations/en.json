@@ -9,11 +9,14 @@
           "indoor_temperature_entity": "Indoor temperature",
           "import_price_entity": "Import price",
           "export_price_entity": "Export price",
+          "price_forecast_entity": "Price forecast",
           "price_spike_entity": "Price spike",
           "grid_power_entity": "Grid power",
           "grid_power_invert": "Grid power is negative when importing",
           "solar_power_entity": "Solar power",
           "battery_level_entity": "Battery level",
+          "battery_power_entity": "Battery power",
+          "battery_power_invert": "Battery power is negative when discharging",
           "window_entities": "Windows",
           "night_entities": "Night mode",
           "weather_entity": "Weather forecast",
@@ -28,10 +31,12 @@
           "indoor_temperature_entity": "Optional. Leave empty to use the air conditioner's own reading.",
           "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
           "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
+          "price_forecast_entity": "Optional sensor with a 'forecasts' list, e.g. Amber's General Forecast. Used to pre-cool before expensive periods.",
           "price_spike_entity": "Optional binary sensor that is on during a price spike.",
           "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
           "solar_power_entity": "W or kW.",
           "battery_level_entity": "Home battery charge in %.",
+          "battery_power_entity": "W or kW. Positive should mean discharging. When the battery is discharging, Smart Climate coasts instead of cooling all the way down.",
           "window_entities": "Windows and doors. Any open stops runs Smart Climate started (except when paid to use power).",
           "night_entities": "Switches that mean it is night. Any on: night range, and the AC is never switched on.",
           "weather_entity": "Today's forecast high decides hot days and heating season.",
@@ -56,11 +61,14 @@
           "indoor_temperature_entity": "Indoor temperature",
           "import_price_entity": "Import price",
           "export_price_entity": "Export price",
+          "price_forecast_entity": "Price forecast",
           "price_spike_entity": "Price spike",
           "grid_power_entity": "Grid power",
           "grid_power_invert": "Grid power is negative when importing",
           "solar_power_entity": "Solar power",
           "battery_level_entity": "Battery level",
+          "battery_power_entity": "Battery power",
+          "battery_power_invert": "Battery power is negative when discharging",
           "window_entities": "Windows",
           "night_entities": "Night mode",
           "weather_entity": "Weather forecast",
@@ -75,10 +83,12 @@
           "indoor_temperature_entity": "Optional. Leave empty to use the air conditioner's own reading.",
           "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
           "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
+          "price_forecast_entity": "Optional sensor with a 'forecasts' list, e.g. Amber's General Forecast. Used to pre-cool before expensive periods.",
           "price_spike_entity": "Optional binary sensor that is on during a price spike.",
           "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
           "solar_power_entity": "W or kW.",
           "battery_level_entity": "Home battery charge in %.",
+          "battery_power_entity": "W or kW. Positive should mean discharging. When the battery is discharging, Smart Climate coasts instead of cooling all the way down.",
           "window_entities": "Windows and doors. Any open stops runs Smart Climate started (except when paid to use power).",
           "night_entities": "Switches that mean it is night. Any on: night range, and the AC is never switched on.",
           "weather_entity": "Today's forecast high decides hot days and heating season.",
@@ -98,6 +108,9 @@
       },
       "heating": {
         "name": "Heating"
+      },
+      "evening_off": {
+        "name": "Evening off"
       }
     },
     "sensor": {
@@ -115,7 +128,11 @@
           "price_spike_too_hot": "Price spike, too hot",
           "price_spike_too_cold": "Price spike, too cold",
           "spare_solar": "Spare solar",
+          "evening_off": "Evening, off",
+          "pre_cool": "Pre-cooling",
+          "cooler_outside": "Cooler outside",
           "night_hold": "Night, holding range",
+          "coasting": "Coasting",
           "cooling": "Cooling",
           "heating": "Heating",
           "comfortable": "Comfortable"
@@ -154,6 +171,20 @@
       },
       "no_heat_above_outdoor_c": {
         "name": "No heating when outside above"
+      },
+      "cheap_price": {
+        "name": "Cheap price"
+      },
+      "lookahead_h": {
+        "name": "Look ahead for expensive prices"
+      },
+      "cooler_outside_c": {
+        "name": "Cooler outside by"
+      }
+    },
+    "time": {
+      "off_time": {
+        "name": "Evening off time"
       }
     }
   }

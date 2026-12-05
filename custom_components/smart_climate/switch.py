@@ -19,7 +19,13 @@ async def async_setup_entry(
     hass: HomeAssistant, entry: SmartClimateConfigEntry, async_add_entities: AddEntitiesCallback
 ) -> None:
     controller = entry.runtime_data
-    async_add_entities([SmartClimateSwitch(controller, "control"), SmartClimateHeatingSwitch(controller, "heating")])
+    async_add_entities(
+        [
+            SmartClimateSwitch(controller, "control"),
+            SmartClimateHeatingSwitch(controller, "heating"),
+            SmartClimateEveningSwitch(controller, "evening_off"),
+        ]
+    )
 
 
 class SmartClimateSwitch(SmartClimateEntity, SwitchEntity, RestoreEntity):
@@ -67,4 +73,28 @@ class SmartClimateHeatingSwitch(SmartClimateEntity, SwitchEntity, RestoreEntity)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         self.controller.set_setting("heating_enabled", False)
+        self.async_write_ha_state()
+
+
+class SmartClimateEveningSwitch(SmartClimateEntity, SwitchEntity, RestoreEntity):
+    """On (default): switch the AC off at the evening off time and don't start it until sunrise."""
+
+    _attr_icon = "mdi:weather-sunset-down"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        self.controller.evening_off = last is None or last.state != "off"
+
+    @property
+    def is_on(self) -> bool:
+        return self.controller.evening_off
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        self.controller.set_evening_off(True)
+        self.async_write_ha_state()
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        self.controller.set_evening_off(False)
         self.async_write_ha_state()

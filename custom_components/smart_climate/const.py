@@ -14,6 +14,9 @@ CONF_GRID_POWER = "grid_power_entity"
 CONF_GRID_INVERT = "grid_power_invert"
 CONF_SOLAR_POWER = "solar_power_entity"
 CONF_BATTERY = "battery_level_entity"
+CONF_BATTERY_POWER = "battery_power_entity"
+CONF_BATTERY_INVERT = "battery_power_invert"
+CONF_PRICE_FORECAST = "price_forecast_entity"
 CONF_WINDOWS = "window_entities"
 CONF_NIGHT = "night_entities"
 CONF_WEATHER = "weather_entity"
@@ -42,9 +45,14 @@ NUMBER_SETTINGS: dict[str, tuple[float, float, float, str, str]] = {
     "surplus_kw": (0.5, 15, 0.5, "kW", "mdi:solar-power"),
     "heat_season_max_c": (5, 30, 0.5, "°C", "mdi:sun-snowflake-variant"),
     "no_heat_above_outdoor_c": (5, 35, 0.5, "°C", "mdi:thermometer-off"),
+    "cheap_price": (-1, 1, 0.01, "$/kWh", "mdi:cash-check"),
+    "lookahead_h": (0.5, 12, 0.5, "h", "mdi:clock-fast"),
+    "cooler_outside_c": (1, 10, 0.5, "°C", "mdi:window-open-variant"),
 }
 
+DEFAULT_OFF_TIME = "18:00"
+
 # Rules that send a phone notification when Smart Climate switches into them
-NOTIFY_RULES = {"paid_to_import", "price_spike", "price_spike_too_hot", "price_spike_too_cold"}
+NOTIFY_RULES = {"paid_to_import", "pre_cool", "price_spike", "price_spike_too_hot", "price_spike_too_cold"}
 
 STORAGE_VERSION = 1

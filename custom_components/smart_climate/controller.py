@@ -5,23 +5,27 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable
 from dataclasses import asdict, replace
-from datetime import datetime, timedelta
+from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, SUN_EVENT_SUNRISE
 from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.event import (
     async_call_later,
     async_track_point_in_time,
     async_track_state_change_event,
+    async_track_time_change,
     async_track_time_interval,
 )
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_BATTERY,
+    CONF_BATTERY_INVERT,
+    CONF_BATTERY_POWER,
     CONF_CLIMATE,
     CONF_EXPORT_PRICE,
     CONF_GRID_INVERT,
@@ -33,6 +37,7 @@ from .const import (
     CONF_NIGHT,
     CONF_NOTIFY,
     CONF_OUTDOOR_TEMP,
+    CONF_PRICE_FORECAST,
     CONF_PRICE_SPIKE,
     CONF_SOLAR_POWER,
     CONF_WEATHER,
@@ -41,6 +46,7 @@ from .const import (
     DEBOUNCE_SECONDS,
     DEFAULT_INTERVAL_MINUTES,
     DEFAULT_MANUAL_HOLD_MINUTES,
+    DEFAULT_OFF_TIME,
     DEFAULT_WINDOW_DELAY_SECONDS,
     DOMAIN,
     FORECAST_REFRESH_MINUTES,
@@ -48,7 +54,15 @@ from .const import (
     STORAGE_VERSION,
 )
 from .engine import Action, Decision, HvacMode, Inputs, Rule, Settings, decide
-from .readings import forecast_high_for_today, is_on, power_kw, price_per_kwh, temperature_c, to_float
+from .readings import (
+    forecast_high_for_today,
+    is_on,
+    power_kw,
+    price_ahead,
+    price_per_kwh,
+    temperature_c,
+    to_float,
+)
 from .tracker import AcState, CommandTracker
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,6 +84,9 @@ class SmartClimateController:
         self.tracker = CommandTracker()
         self.owns_ac = False
         self.hold_until: datetime | None = None
+        self.evening_off = True
+        self.off_time: time = time.fromisoformat(DEFAULT_OFF_TIME)
+        self._off_timer: CALLBACK_TYPE | None = None
 
         self.last_inputs: Inputs | None = None
         self.last_decision: Decision | None = None
@@ -105,6 +122,8 @@ class SmartClimateController:
                 CONF_GRID_POWER,
                 CONF_SOLAR_POWER,
                 CONF_BATTERY,
+                CONF_BATTERY_POWER,
+                CONF_PRICE_FORECAST,
                 CONF_OUTDOOR_TEMP,
             )
         ]
@@ -139,13 +158,14 @@ class SmartClimateController:
             self._unsubs.append(async_track_state_change_event(self.hass, windows, self._on_window_change))
         interval = timedelta(minutes=self.options.get(CONF_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_interval, interval))
+        self._schedule_off_time()
 
     async def async_stop(self) -> None:
         """Stop listening and save state."""
         for unsub in self._unsubs:
             unsub()
         self._unsubs.clear()
-        for timer in (self._debounce, self._hold_timer, self._window_timer):
+        for timer in (self._debounce, self._hold_timer, self._window_timer, self._off_timer):
             if timer:
                 timer()
         await self._async_save()
@@ -215,6 +235,59 @@ class SmartClimateController:
         """Change one engine setting (from a number or switch entity)."""
         self.settings = replace(self.settings, **{key: value if isinstance(value, bool) else float(value)})
         self.schedule_evaluate(delay=1)
+
+    @callback
+    def set_off_time(self, value: time) -> None:
+        """Change the evening off time (from the time entity)."""
+        self.off_time = value
+        self._schedule_off_time()
+        self.schedule_evaluate(delay=1)
+
+    @callback
+    def set_evening_off(self, enabled: bool) -> None:
+        """Turn the evening off time on or off (from its switch)."""
+        self.evening_off = enabled
+        self.schedule_evaluate(delay=1)
+
+    @callback
+    def _schedule_off_time(self) -> None:
+        if self._off_timer:
+            self._off_timer()
+            self._off_timer = None
+        if not self._unsubs:
+            return  # not started yet; async_start schedules it
+        self._off_timer = async_track_time_change(
+            self.hass, self._on_off_time, hour=self.off_time.hour, minute=self.off_time.minute, second=0
+        )
+
+    async def _on_off_time(self, now: datetime) -> None:
+        """At the evening off time, switch the AC off whoever started it."""
+        if not (self.enabled and self.evening_off):
+            return
+        await self.async_evaluate()
+        climate = self._state(self.climate_id)
+        if climate is None or climate.state in ("off", "unavailable", "unknown"):
+            return
+        if self.last_decision and self.last_decision.rule == Rule.PAID_TO_IMPORT:
+            return  # still being paid to run it
+        self._clear_hold()
+        self.tracker.record("off", None, None, dt_util.utcnow().timestamp())
+        await self._call("climate", "set_hvac_mode", {"hvac_mode": "off"})
+        self.owns_ac = False
+        self.last_applied = "off (evening)"
+        await self._async_save()
+        self._notify_listeners()
+        await self._async_notify("Smart Climate", f"It's {self.off_time:%H:%M}: switched the AC off for the evening.")
+
+    def after_off_time(self) -> bool:
+        """Between the evening off time and sunrise."""
+        if not self.evening_off:
+            return False
+        now = dt_util.now()
+        if now.time() >= self.off_time:
+            return True
+        sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, now.date())
+        return sunrise is not None and dt_util.utcnow() < sunrise
 
     async def async_resume(self) -> None:
         """End a manual-override pause now."""
@@ -287,6 +360,8 @@ class SmartClimateController:
         grid = self._state(o.get(CONF_GRID_POWER))
         solar = self._state(o.get(CONF_SOLAR_POWER))
         battery = self._state(o.get(CONF_BATTERY))
+        battery_power = self._state(o.get(CONF_BATTERY_POWER))
+        forecast = self._state(o.get(CONF_PRICE_FORECAST))
         spike = self._state(o.get(CONF_PRICE_SPIKE))
         outdoor = self._state(o.get(CONF_OUTDOOR_TEMP))
         if outdoor is None and (weather := self._state(o.get(CONF_WEATHER))):
@@ -299,6 +374,16 @@ class SmartClimateController:
         export_price = price_per_kwh(exp.state, self._unit(exp)) if exp else None
         grid_kw = power_kw(grid.state, self._unit(grid), bool(o.get(CONF_GRID_INVERT))) if grid else None
         solar_kw = power_kw(solar.state, self._unit(solar)) if solar else None
+        battery_kw = (
+            power_kw(battery_power.state, self._unit(battery_power), bool(o.get(CONF_BATTERY_INVERT)))
+            if battery_power
+            else None
+        )
+        ahead_max, ahead_at = (
+            price_ahead(forecast.attributes.get("forecasts") or [], dt_util.utcnow(), self.settings.lookahead_h)
+            if forecast
+            else (None, None)
+        )
 
         return Inputs(
             indoor_c=indoor,
@@ -314,6 +399,10 @@ class SmartClimateController:
             forecast_high_c=await self._async_forecast_high(),
             outdoor_c=outdoor_c,
             owns_ac=self.owns_ac,
+            battery_kw=battery_kw if battery_kw is not None else 0.0,
+            after_off_time=self.after_off_time(),
+            price_ahead_max=ahead_max,
+            price_ahead_at=f"{dt_util.as_local(ahead_at):%H:%M}" if ahead_at else None,
         )
 
     # ------------------------------------------------------------ decisions
@@ -466,6 +555,13 @@ class SmartClimateController:
             message = f"{d.reason}."
         elif d.rule == Rule.WINDOW_OPEN and d.action == Action.OFF:
             message = "Turned the AC off: a window is open."
+        elif d.rule == Rule.COOLER_OUTSIDE and d.action == Action.OFF:
+            message = (
+                f"Turned the AC off: it's {i.outdoor_c:g} °C outside and {i.indoor_c:g} °C inside. "
+                "Open up the house instead."
+            )
+        elif d.rule == Rule.EVENING_OFF and d.action == Action.OFF:
+            message = "Switched the AC off for the evening."
         else:
             return
         await self._async_notify("Smart Climate", message)
@@ -524,6 +620,8 @@ class SmartClimateController:
             "on_hold": self.on_hold,
             "hold_until": self.hold_until.isoformat() if self.hold_until else None,
             "owns_ac": self.owns_ac,
+            "evening_off": self.evening_off,
+            "off_time": self.off_time.isoformat(timespec="minutes"),
             "last_evaluated": self.last_evaluated.isoformat() if self.last_evaluated else None,
             "last_applied": self.last_applied,
             "settings": asdict(self.settings),

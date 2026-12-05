@@ -11,6 +11,8 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_BATTERY,
+    CONF_BATTERY_INVERT,
+    CONF_BATTERY_POWER,
     CONF_CLIMATE,
     CONF_EXPORT_PRICE,
     CONF_GRID_INVERT,
@@ -22,6 +24,7 @@ from .const import (
     CONF_NIGHT,
     CONF_NOTIFY,
     CONF_OUTDOOR_TEMP,
+    CONF_PRICE_FORECAST,
     CONF_PRICE_SPIKE,
     CONF_SOLAR_POWER,
     CONF_WEATHER,
@@ -59,11 +62,16 @@ def _schema(hass: HomeAssistant, values: dict[str, Any]) -> vol.Schema:
             opt(CONF_INDOOR_TEMP): SENSOR,
             opt(CONF_IMPORT_PRICE): SENSOR,
             opt(CONF_EXPORT_PRICE): SENSOR,
+            opt(CONF_PRICE_FORECAST): SENSOR,
             opt(CONF_PRICE_SPIKE): selector.EntitySelector(selector.EntitySelectorConfig(domain="binary_sensor")),
             opt(CONF_GRID_POWER): SENSOR,
             vol.Optional(CONF_GRID_INVERT, default=values.get(CONF_GRID_INVERT, False)): selector.BooleanSelector(),
             opt(CONF_SOLAR_POWER): SENSOR,
             opt(CONF_BATTERY): SENSOR,
+            opt(CONF_BATTERY_POWER): SENSOR,
+            vol.Optional(
+                CONF_BATTERY_INVERT, default=values.get(CONF_BATTERY_INVERT, False)
+            ): selector.BooleanSelector(),
             opt(CONF_WINDOWS): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=ON_OFF_DOMAINS, multiple=True)
             ),

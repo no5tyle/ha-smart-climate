@@ -10,17 +10,26 @@ Rules are evaluated in priority order; the first that applies wins:
 2. Night and the AC is off              -> leave it off (never start it at night).
 3. Paid to import                        -> run hard: cool to the bottom of the range,
                                             or (heating, if enabled) heat to the middle.
-                                            Allowed with windows open.
+                                            Allowed with windows open and in the evening.
 4. A window is open                      -> switch off what we started.
 5. Price spike                           -> fan only, unless far outside the range.
-6. Spare solar                           -> pre-cool (or pre-heat, if heating is enabled).
-7. Night and the AC is cooling           -> cool to the bottom of the night range.
-8. Too warm                              -> cool to the bottom of the range, then stop.
-9. Too cold (heating, if enabled)        -> heat to just inside the range, then stop.
-10. Otherwise                            -> switch off what we started.
+6. After the evening off time            -> switch off what we started; don't start.
+7. Cheap power (spare solar, or cheap grid without draining the battery)
+                                         -> pre-cool to the bottom of the range, sooner
+                                            when the price forecast shows an expensive
+                                            period coming (or pre-heat, if enabled).
+8. Cooler outside than in                -> switch off what we started: open up instead.
+9. Night and the AC is cooling           -> cool to the bottom of the night range.
+10. Too warm                             -> cool to the bottom of the range, then stop.
+                                            Coasting (on battery or at peak price):
+                                            only cool when above the range, just back
+                                            inside it, then stop.
+11. Too cold (heating, if enabled)       -> heat to just inside the range, then stop.
+12. Otherwise                            -> switch off what we started.
 
-Smart Climate is cooling-first: whenever it cools, it aims for the bottom of the
-comfort range. Heating is off unless `heating_enabled` is set, and even then is
+Smart Climate is cooling-first: whenever it cools for comfort or on cheap power, it
+aims for the bottom of the comfort range, so the house stores cool for the evening.
+Heating is off unless `heating_enabled` is set, and even then is
 only chosen in heating season (today's forecast high at or below
 `heat_season_max_c`) and never while it is warm outside (`no_heat_above_outdoor_c`).
 Hot air from ducted vents is uncomfortable, so heating never aims above the
@@ -64,7 +73,11 @@ class Rule(StrEnum):
     PRICE_SPIKE_TOO_HOT = "price_spike_too_hot"
     PRICE_SPIKE_TOO_COLD = "price_spike_too_cold"
     SPARE_SOLAR = "spare_solar"
+    EVENING_OFF = "evening_off"
+    PRE_COOL = "pre_cool"
+    COOLER_OUTSIDE = "cooler_outside"
     NIGHT_HOLD = "night_hold"
+    COASTING = "coasting"
     COOLING = "cooling"
     HEATING = "heating"
     COMFORTABLE = "comfortable"
@@ -90,6 +103,10 @@ class Settings:
     hysteresis_c: float = 1.0
     spike_tolerance_c: float = 2.0  # how far outside the range before ignoring a spike
     min_solar_kw: float = 0.5  # below this the sun isn't really up
+    cheap_price: float = 0.10  # $/kWh; grid power this cheap counts as cheap
+    coast_battery_kw: float = 0.3  # battery discharge above this means coasting
+    lookahead_h: float = 3.0  # how far ahead to look for expensive prices (read by the HA layer)
+    cooler_outside_c: float = 3.0  # outside this much cooler than inside: open up instead
 
 
 @dataclass(frozen=True)
@@ -109,6 +126,10 @@ class Inputs:
     forecast_high_c: float | None = None
     outdoor_c: float | None = None
     owns_ac: bool = False  # True when Smart Climate started the current run
+    battery_kw: float = 0.0  # positive = discharging
+    after_off_time: bool = False  # between the evening off time and sunrise
+    price_ahead_max: float | None = None  # highest forecast import price in the lookahead window
+    price_ahead_at: str | None = None  # when that price starts, e.g. "18:30"
 
 
 @dataclass(frozen=True)
@@ -151,12 +172,25 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
         and (i.outdoor_c is None or i.outdoor_c < s.no_heat_above_outdoor_c)
     )
     running = i.hvac_mode not in (HvacMode.OFF, HvacMode.FAN_ONLY)
+
+    exporting_kw = -i.grid_kw
+    spare = i.solar_kw > s.min_solar_kw and (
+        (exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0
+    )
+    on_battery = i.battery_kw >= s.coast_battery_kw
+    cheap = spare or (i.import_price <= s.cheap_price and not on_battery)
+    expensive_ahead = i.price_ahead_max is not None and i.price_ahead_max >= s.peak_price
+    coasting = not cheap and (on_battery or i.import_price >= s.peak_price)
     details = {
         "range": [low, high],
         "effective_range": [low_e, high_e],
         "heat_allowed": heat_allowed,
         "hot_day": hot_day,
         "stretched": stretched,
+        "spare_solar": spare,
+        "cheap": cheap,
+        "coasting": coasting,
+        "expensive_ahead": expensive_ahead,
     }
 
     def stop_if_ours(rule: Rule, reason: str) -> Decision:
@@ -190,41 +224,48 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
     if i.window_open:
         return stop_if_ours(Rule.WINDOW_OPEN, "Window open")
 
-    # 5. Price spike.
+    # 5. Price spike. Don't start the AC for it in the evening.
     if i.price_spike or i.import_price >= s.spike_price:
         price = f"{_fmt(round(i.import_price * 100))} c/kWh"
-        if t > high + s.spike_tolerance_c:
+        may_start = running or not i.after_off_time
+        if t > high + s.spike_tolerance_c and may_start:
             return run(Rule.PRICE_SPIKE_TOO_HOT, f"Price spike ({price}), but too hot", HvacMode.COOL, high + 1)
-        if t < low - s.spike_tolerance_c and heat_allowed:
+        if t < low - s.spike_tolerance_c and heat_allowed and may_start:
             return run(Rule.PRICE_SPIKE_TOO_COLD, f"Price spike ({price}), but too cold", HvacMode.HEAT, low - 1)
         if running:
             return Decision(Action.FAN_ONLY, Rule.PRICE_SPIKE, f"Price spike ({price}): fan only", details=details)
         return Decision(Action.NONE, Rule.PRICE_SPIKE, f"Price spike ({price}): holding off", details=details)
 
-    # 6. Spare solar: battery nearly full and exporting plenty, or paying to export.
-    exporting_kw = -i.grid_kw
-    spare = i.solar_kw > s.min_solar_kw and (
-        (exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0
-    )
-    if spare and not i.night:
-        if hot_day or t >= mid + 1:
-            return run(
-                Rule.SPARE_SOLAR,
-                f"Pre-cooling on spare solar ({_fmt(round(exporting_kw, 1))} kW export)",
-                HvacMode.COOL,
-                low,
-                "high",
-            )
-        if heat_allowed and t <= mid - 1:
-            return run(
-                Rule.SPARE_SOLAR,
-                f"Pre-heating on spare solar ({_fmt(round(exporting_kw, 1))} kW export)",
-                HvacMode.HEAT,
-                mid,
-                "high",
-            )
+    # 6. Evening: the sun is off the house; stop what we started and don't start again.
+    if i.after_off_time:
+        if i.owns_ac and i.hvac_mode != HvacMode.OFF:
+            return Decision(Action.OFF, Rule.EVENING_OFF, "Evening: switching off", details=details)
+        if running:
+            return Decision(Action.NONE, Rule.EVENING_OFF, "Evening: leaving your run alone", details=details)
+        return Decision(Action.NONE, Rule.EVENING_OFF, "Evening: not starting the AC", details=details)
 
-    # 7. Night with the AC already running: let its thermostat hold the range.
+    # 7. Cheap power: store cool in the house, sooner if an expensive period is coming.
+    if cheap and not i.night:
+        source = (
+            f"spare solar ({_fmt(round(exporting_kw, 1))} kW export)"
+            if spare
+            else f"cheap power ({_fmt(round(i.import_price * 100, 1))} c/kWh)"
+        )
+        if expensive_ahead and (hot_day or t >= mid) and t > low + 0.5:
+            ahead = f"{_fmt(round(i.price_ahead_max * 100))} c/kWh" + (
+                f" at {i.price_ahead_at}" if i.price_ahead_at else ""
+            )
+            return run(Rule.PRE_COOL, f"Pre-cooling on {source} before {ahead}", HvacMode.COOL, low, "high")
+        if spare and (hot_day or t >= mid + 1):
+            return run(Rule.SPARE_SOLAR, f"Pre-cooling on {source}", HvacMode.COOL, low, "high")
+        if spare and heat_allowed and t <= mid - 1:
+            return run(Rule.SPARE_SOLAR, f"Pre-heating on {source}", HvacMode.HEAT, mid, "high")
+
+    # 8. Cooler outside than in, house neither cold nor too hot: open up instead of running the AC.
+    if i.outdoor_c is not None and i.outdoor_c <= t - s.cooler_outside_c and low < t <= high_e + 1:
+        return stop_if_ours(Rule.COOLER_OUTSIDE, f"Cooler outside ({_fmt(i.outdoor_c)} °C) than in ({_fmt(t)} °C)")
+
+    # 9. Night with the AC already running: let its thermostat hold the range.
     if i.night and i.hvac_mode in (HvacMode.COOL, HvacMode.HEAT, HvacMode.HEAT_COOL):
         reason = f"Night: holding {_fmt(low)}–{_fmt(high)} °C"
         if i.hvac_mode == HvacMode.COOL:
@@ -236,15 +277,24 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
         return run(Rule.NIGHT_HOLD, reason, HvacMode.HEAT_COOL, round((low_e + high_e) / 2))
 
     note = " (peak price, low battery: range widened)" if stretched else ""
+    cooling_ours = i.owns_ac and i.hvac_mode == HvacMode.COOL
 
-    # 8. Too warm: cool to the bottom of the range, and keep our run going until it gets there.
-    #    The bottom is the normal one even when the range is widened: widening only delays the start.
-    if t > high_e or (i.owns_ac and i.hvac_mode == HvacMode.COOL and t > low):
+    # 10. Too warm.
+    if coasting:
+        # Solar has faded (or power is dear): only cool when above the range, just back inside it.
+        why = "on battery" if on_battery else "peak price"
+        if t > high_e or (cooling_ours and t > high_e - s.hysteresis_c):
+            return run(Rule.COOLING, f"Cooling just enough ({why}){note}", HvacMode.COOL, high_e - s.hysteresis_c)
+        if cooling_ours:
+            return Decision(Action.OFF, Rule.COASTING, f"Coasting ({why}) at {_fmt(t)} °C", details=details)
+    elif t > high_e or (cooling_ours and t > low):
+        # Cool to the bottom of the range, and keep our run going until it gets there.
+        # The bottom is the normal one even when the range is widened: widening only delays the start.
         return run(Rule.COOLING, f"Cooling to comfort{note}", HvacMode.COOL, low)
 
-    # 9. Too cold, heating season only.
+    # 11. Too cold, heating season only.
     if heat_allowed and (t < low_e or (i.owns_ac and i.hvac_mode == HvacMode.HEAT and t < low_e + s.hysteresis_c)):
         return run(Rule.HEATING, f"Heating to comfort{note}", HvacMode.HEAT, low_e + s.hysteresis_c)
 
-    # 10. Comfortable.
+    # 12. Comfortable.
     return stop_if_ours(Rule.COMFORTABLE, f"Comfortable at {_fmt(t)} °C")

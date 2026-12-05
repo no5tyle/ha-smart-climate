@@ -19,17 +19,20 @@ rule that applies wins:
 |---|-----------|----------|
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
-| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range, or (heating on, heating season) heat to the middle. Allowed with windows open |
+| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening |
 | 4 | A window is open | Switch off what Smart Climate started |
-| 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range |
-| 6 | Spare solar (big export with the battery full, or negative feed-in), daytime | Pre-cool on hot or warm days; with heating on in heating season, pre-heat to the middle |
-| 7 | Night and the AC is cooling | Cool to the bottom of the night range (a heating run is left alone unless heating is on) |
-| 8 | Too warm (above the top of the range) | Cool to the bottom of the range, then stop |
-| 9 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
-| 10 | Comfortable | Switch off what Smart Climate started |
+| 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
+| 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
+| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
+| 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
+| 9 | Night and the AC is cooling | Cool to the bottom of the night range (a heating run is left alone unless heating is on) |
+| 10 | Too warm | Normally: cool to the bottom of the range, then stop. Coasting (battery discharging, or peak price): only cool once above the range, just back inside it, then stop |
+| 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
+| 12 | Comfortable | Switch off what Smart Climate started |
 
-At peak price with a low battery the range widens by 1 °C each way: cooling starts
-later, but still aims for the normal bottom of the range.
+The idea: store cool in the house while power is cheap, then coast through the
+evening on the cool house instead of the battery. At peak price with a low battery
+the range also widens by 1 °C each way.
 
 ### Heating guard rails
 
@@ -50,6 +53,8 @@ air conditioner is required; each extra entity enables more rules:
 | Import / export price | Paid-to-import, price spikes, peak-price range widening ($/kWh or c/kWh) |
 | Price spike (binary sensor) | The retailer's spike flag |
 | Grid power, solar power, battery level | Spare-solar pre-cooling (W or kW; grid positive = importing, or tick the invert box) |
+| Battery power | Coasting when the battery is discharging (W or kW; positive = discharging, or tick the invert box) |
+| Price forecast | Pre-cooling before expensive periods (a sensor with a `forecasts` list, e.g. Amber's General Forecast) |
 | Windows | Stops runs it started when a window opens; warns when the AC runs with one open |
 | Night mode switches | Night range; never starts the AC at night |
 | Weather | Today's forecast high (hot days, heating season) and outdoor temperature |
@@ -59,12 +64,14 @@ It creates one device with:
 
 - **Control** switch: on, it drives the AC; off, it only shows what it would do. Starts off.
 - **Heating** switch: off (the default), it only ever cools; on, it may heat in heating season.
+- **Evening off** switch and **Evening off time** (default on, 18:00): switches the AC off at that time
+  whoever started it, and doesn't start it again until sunrise (except when paid to use power).
 - **Reason** sensor: what it is doing and why, with every input and the full decision as attributes.
 - **Rule** sensor: which rule applies (for automations and history).
 - **Paused until** sensor and **Resume now** button: after someone changes the AC by hand
   (app, Apple Home, wall panel), it leaves the AC alone for 2 hours (configurable).
 - Comfort range numbers (day/night min/max) and threshold numbers (spike price, solar
-  surplus, heating-season and outdoor limits).
+  surplus, heating-season and outdoor limits, cheap price, look-ahead hours, cooler-outside margin).
 - A diagnostics download with the configuration, latest inputs, decision and command history.
 
 It tells its own changes from manual ones by remembering what it asked for, because some
