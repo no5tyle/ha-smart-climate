@@ -15,7 +15,7 @@ from .controller import SmartClimateController
 from .entity import SmartClimateEntity
 
 # Comfort ranges are everyday controls; thresholds are configuration.
-EVERYDAY = {"day_min_c", "day_max_c", "night_min_c", "night_max_c"}
+EVERYDAY = {"day_min_c", "day_max_c", "night_min_c", "night_max_c", "day_target_c", "night_target_c"}
 
 
 async def async_setup_entry(

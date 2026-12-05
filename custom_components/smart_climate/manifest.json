@@ -15,5 +15,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/no5tyle/ha-smart-climate/issues",
   "requirements": [],
-  "version": "0.3.0"
+  "version": "0.4.0"
 }

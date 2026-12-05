@@ -9,8 +9,10 @@ day, kept inside a comfort range you set.
 
 ## What it does
 
-Smart Climate is cooling-first. Whenever it cools, it cools to the **bottom** of the
-comfort range. Heating is off unless you turn on the **Heating** switch.
+Smart Climate is cooling-first. The comfort range is the limits; the **target** (day
+23 °C, night 21.5 °C by default) is where the house normally sits. Only cheap power cools
+below the target, to the bottom of the range, storing cool for the evening. Heating is
+off unless you turn on the **Heating** switch.
 
 The engine looks at one snapshot of the house and returns a decision. The first
 rule that applies wins:
@@ -25,8 +27,8 @@ rule that applies wins:
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
 | 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
 | 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
-| 9 | Night and the AC is cooling | Cool to the bottom of the night range (a heating run is left alone unless heating is on) |
-| 10 | Too warm | Normally: cool to the bottom of the range, then stop. Coasting (battery discharging, or peak price): only cool once above the range, just back inside it, then stop |
+| 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
+| 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (battery discharging, or peak price): only cool once above the range, just back inside it, then stop |
 | 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 12 | Comfortable | Switch off what Smart Climate started |
 
@@ -70,7 +72,7 @@ It creates one device with:
 - **Rule** sensor: which rule applies (for automations and history).
 - **Paused until** sensor and **Resume now** button: after someone changes the AC by hand
   (app, Apple Home, wall panel), it leaves the AC alone for 2 hours (configurable).
-- Comfort range numbers (day/night min/max) and threshold numbers (spike price, solar
+- Comfort range and target numbers (day/night min/max/target) and threshold numbers (spike price, solar
   surplus, heating-season and outdoor limits, cheap price, look-ahead hours, cooler-outside margin).
 - A diagnostics download with the configuration, latest inputs, decision and command history.
 

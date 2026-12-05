@@ -45,8 +45,8 @@ async def test_cools_when_too_warm(hass: HomeAssistant, services):
     set_house(hass)
     await setup_entry(hass, enabled=True)
     assert services["set_hvac_mode"][-1].data == {"entity_id": CLIMATE, "hvac_mode": "cool"}
-    assert services["set_temperature"][-1].data == {"entity_id": CLIMATE, "temperature": 21.0}
-    assert hass.states.get(REASON).state == "Cooling to comfort (cool to 21 °C)"
+    assert services["set_temperature"][-1].data == {"entity_id": CLIMATE, "temperature": 23.0}
+    assert hass.states.get(REASON).state == "Cooling to comfort (cool to 23 °C)"
 
 
 async def test_regression_2026_12_05_paid_to_import_on_mild_day_cools(hass: HomeAssistant, services, forecast_high):
@@ -147,16 +147,16 @@ async def test_window_warning_when_someone_else_runs_the_ac(hass: HomeAssistant,
 
 
 async def test_settings_numbers_change_the_decision(hass: HomeAssistant, services):
-    set_ac(hass, temp=24.5)
+    set_ac(hass, temp=23.8)
     set_house(hass)
     await setup_entry(hass, enabled=True)
     assert not services["set_hvac_mode"]
     await hass.services.async_call(
-        "number", "set_value", {"entity_id": "number.smart_climate_ac_day_maximum", "value": 24}, blocking=True
+        "number", "set_value", {"entity_id": "number.smart_climate_ac_day_target", "value": 21.5}, blocking=True
     )
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
     await hass.async_block_till_done()
-    assert services["set_temperature"][-1].data["temperature"] == 21.0
+    assert services["set_temperature"][-1].data["temperature"] == 21.5
 
 
 async def test_switch_state_survives_restart(hass: HomeAssistant, services):

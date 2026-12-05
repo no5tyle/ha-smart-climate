@@ -189,11 +189,11 @@ def test_pre_heats_in_winter_to_middle():
 @pytest.mark.parametrize(
     ("changes", "action", "mode", "setpoint"),
     [
-        (dict(indoor_c=25.1), Action.RUN, HvacMode.COOL, 21.0),
-        (dict(indoor_c=24.5, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 21.0),
-        (dict(indoor_c=21.4, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 21.0),
-        (dict(indoor_c=21.0, owns_ac=True, hvac_mode=HvacMode.COOL), Action.OFF, None, None),
-        (dict(indoor_c=24.5), Action.NONE, None, None),  # not ours, inside range
+        (dict(indoor_c=25.1), Action.RUN, HvacMode.COOL, 23.0),
+        (dict(indoor_c=24.2), Action.RUN, HvacMode.COOL, 23.0),  # a degree over the target
+        (dict(indoor_c=24.0), Action.NONE, None, None),
+        (dict(indoor_c=22.5, owns_ac=True, hvac_mode=HvacMode.COOL), Action.RUN, HvacMode.COOL, 23.0),
+        (dict(indoor_c=21.9, owns_ac=True, hvac_mode=HvacMode.COOL), Action.OFF, None, None),  # pre-cooled
         (dict(indoor_c=20.5, forecast_high_c=15), Action.RUN, HvacMode.HEAT, 22.0),
         (
             dict(indoor_c=21.6, forecast_high_c=15, owns_ac=True, hvac_mode=HvacMode.HEAT),
@@ -243,7 +243,7 @@ def test_night_never_starts_the_ac(scenario):
 
 def test_night_holds_range_while_cooling():
     d = run(**NIGHT, hvac_mode=HvacMode.COOL, indoor_c=23)
-    assert (d.rule, d.mode, d.setpoint_c) == (Rule.NIGHT_HOLD, HvacMode.COOL, 19.0)
+    assert (d.rule, d.mode, d.setpoint_c) == (Rule.NIGHT_HOLD, HvacMode.COOL, 21.5)
 
 
 def test_night_holds_range_while_heating():
@@ -278,7 +278,7 @@ def test_night_never_pre_cools():
 def test_custom_settings_are_used():
     s = Settings(day_min_c=22, day_max_c=24)
     d = decide(replace(BASE, indoor_c=24.5), s)
-    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 22.0)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 23.0)
 
 
 # --- Cooling-first ------------------------------------------------------------------------
@@ -287,20 +287,36 @@ def test_custom_settings_are_used():
 @pytest.mark.parametrize(
     "scenario",
     [
-        dict(indoor_c=26),  # too warm
-        dict(indoor_c=24, owns_ac=True, hvac_mode=HvacMode.COOL),  # still cooling down
         dict(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=24),  # paid to import
         dict(solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=35, indoor_c=24),  # spare solar
     ],
 )
-def test_cooling_always_aims_for_bottom_of_range(scenario):
+def test_cheap_power_cools_to_bottom_of_range(scenario):
     d = run(**scenario)
     assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0), d
 
 
-def test_night_cooling_aims_for_bottom_of_night_range():
+@pytest.mark.parametrize("scenario", [dict(indoor_c=26), dict(indoor_c=24, owns_ac=True, hvac_mode=HvacMode.COOL)])
+def test_normal_cooling_aims_for_the_target(scenario):
+    d = run(**scenario)
+    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 23.0)
+
+
+def test_night_cooling_aims_for_night_target():
     d = run(night=True, hvac_mode=HvacMode.COOL, indoor_c=25)
-    assert d.setpoint_c == 19.0
+    assert d.setpoint_c == 21.5
+
+
+@pytest.mark.parametrize(("target", "expected"), [(18, 21.0), (30, 25.0), (22.5, 22.5)])
+def test_target_is_kept_inside_the_range(target, expected):
+    d = decide(replace(BASE, indoor_c=26), Settings(day_target_c=target))
+    assert d.setpoint_c == expected
+
+
+def test_pre_cooled_house_coasts_up_to_the_top_on_battery():
+    """After pre-cooling to 21, on battery it only cools again once above 25."""
+    assert run(battery_kw=2, indoor_c=24.8).action == Action.NONE
+    assert run(battery_kw=2, indoor_c=25.2).setpoint_c == 24.0
 
 
 @pytest.mark.parametrize("indoor", [12.0, 16.0, 19.0, 20.5])
@@ -366,9 +382,9 @@ def test_on_battery_does_not_start_inside_the_range():
     assert run(**ON_BATTERY, indoor_c=24.8).action == Action.NONE
 
 
-def test_charging_battery_keeps_cooling_to_the_bottom():
+def test_charging_battery_is_not_coasting():
     d = run(battery_kw=-3.0, solar_kw=6, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=23.5)
-    assert (d.mode, d.setpoint_c) == (HvacMode.COOL, 21.0)
+    assert (d.rule, d.mode, d.setpoint_c) == (Rule.COOLING, HvacMode.COOL, 23.0)
 
 
 # --- Forecast-aware pre-cooling ---------------------------------------------------------------
