@@ -1,0 +1,1 @@
+# ha-smart-climate
