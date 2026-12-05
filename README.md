@@ -53,6 +53,11 @@ pytest
 The engine has no dependencies, so the tests run anywhere. Each bug found in real
 use gets a regression test named after the date it was seen.
 
+## Licence
+
+Copyright (c) 2026 Simon Fuller. All rights reserved; see [LICENSE](LICENSE).
+An open licence may be chosen later.
+
 ## Roadmap
 
 - Home Assistant layer: config flow (pick the climate, price, solar, battery,
