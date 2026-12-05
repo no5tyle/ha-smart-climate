@@ -166,3 +166,20 @@ async def test_switch_state_survives_restart(hass: HomeAssistant, services):
     assert await hass.config_entries.async_reload(entry.entry_id)
     await hass.async_block_till_done()
     assert hass.states.get(SWITCH).state == "on"
+
+
+async def test_regression_2026_12_05_evening_forecast_keeps_the_days_high(
+    hass: HomeAssistant, services, forecast_high, freezer
+):
+    """At 22:53 the weather service's 'today' high had dropped to 16 °C (rest of day only)."""
+    forecast_high["value"] = 25.3
+    set_ac(hass, temp=20.5)
+    set_house(hass)
+    entry = await setup_entry(hass)
+    controller = entry.runtime_data
+    assert controller.last_inputs.forecast_high_c == 25.3
+    forecast_high["value"] = 16.0
+    freezer.tick(timedelta(minutes=40))  # past the forecast refresh
+    await controller.async_evaluate()
+    assert controller.last_inputs.forecast_high_c == 25.3
+    assert controller.last_decision.mode != "heat"

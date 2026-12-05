@@ -1,6 +1,6 @@
 [project]
 name = "ha-smart-climate"
-version = "0.1.0"
+version = "0.1.1"
 description = "Energy-aware air conditioner control for Home Assistant"
 requires-python = ">=3.13"
 

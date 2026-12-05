@@ -257,7 +257,12 @@ class SmartClimateController:
             parsed = dt_util.parse_datetime(str(entry.get("datetime", "")))
             if parsed:
                 entry["local_date"] = dt_util.as_local(parsed).date().isoformat()
-        self._forecast_high = forecast_high_for_today(forecasts, today)
+        latest = forecast_high_for_today(forecasts, today)
+        # Later in the day, weather services report the high for the rest of the
+        # day only (16 °C at 11 pm after a 25 °C afternoon). Keep the day's highest
+        # so a mild evening doesn't look like heating season.
+        earlier = self._forecast_high if self._forecast_date == today else None
+        self._forecast_high = max((v for v in (earlier, latest) if v is not None), default=None)
         self._forecast_date = today
         self._forecast_fetched = dt_util.utcnow()
         return self._forecast_high
