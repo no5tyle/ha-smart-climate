@@ -367,7 +367,14 @@ class SmartClimateCard extends HTMLElement {
   // --------------------------------------------------------------- chart
 
   _drawChart(host, snap, slots) {
-    const width = Math.max(320, host.clientWidth || this.clientWidth || 600);
+    const card = this.shadowRoot.querySelector('ha-card');
+    const measured = host.clientWidth || (card ? card.clientWidth - 32 : 0);
+    if (!measured) {
+      // Not laid out yet: draw once the card has a size.
+      setTimeout(() => this._scheduleRender(), 100);
+      return;
+    }
+    const width = Math.max(260, measured);
     const now = new Date();
     const t0 = new Date(now - this._config.hours_back * 3600 * 1000);
     const t1 = slots.length ? slots[slots.length - 1].endD : new Date(+now + 24 * 3600 * 1000);
@@ -662,7 +669,7 @@ class SmartClimateCard extends HTMLElement {
 
   _css() {
     return `
-      ha-card { padding: 16px; overflow: hidden; }
+      ha-card { padding: 16px; overflow: hidden; container-type: inline-size; }
       .head { display: flex; justify-content: space-between; align-items: flex-start; }
       .title { font-size: 20px; font-weight: 600; color: var(--primary-text-color); }
       .sub, .muted, .foot { color: var(--secondary-text-color); }
@@ -707,7 +714,12 @@ class SmartClimateCard extends HTMLElement {
       .price b { font-size: 14px; }
       .range { font-size: 11px; color: var(--secondary-text-color); }
       .empty { padding: 16px; color: var(--secondary-text-color); }
-      @media (max-width: 520px) { .window { flex-wrap: wrap; } .wprices { flex-direction: row; gap: 14px; text-align: left; } }
+      @container (max-width: 520px) {
+        .window { flex-wrap: wrap; align-items: flex-start; }
+        .wmain { flex: 1 1 calc(100% - 96px); }
+        .wprices { flex: 1 1 100%; flex-direction: row; gap: 18px; text-align: left; padding-left: 2px; }
+        .readings { gap: 10px; }
+      }
     `;
   }
 }
