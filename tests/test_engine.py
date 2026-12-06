@@ -439,9 +439,47 @@ def test_cooler_outside_still_cools_when_very_hot_inside():
     assert run(outdoor_c=20, indoor_c=27).mode == HvacMode.COOL
 
 
-def test_spare_solar_pre_cool_wins_over_cooler_outside():
+def test_cooler_outside_wins_over_spare_solar():
     d = run(outdoor_c=19, solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=36, indoor_c=24)
+    assert d.rule == Rule.COOLER_OUTSIDE
+
+
+# --- Pre-cooling waits until it's warmer outside than in ------------------------------------
+
+NEGATIVE_FEED_IN = dict(solar_kw=6.3, grid_kw=-0.02, battery_pct=43, export_price=-0.008, forecast_high_c=37)
+
+
+def test_2026_12_06_no_pre_cool_while_cooler_outside():
+    """06:45: feed-in went negative on a 37 °C day, 19.6 °C outside and 20.3 °C in."""
+    d = run(**NEGATIVE_FEED_IN, outdoor_c=19.6, indoor_c=20.3)
+    assert d.action == Action.NONE
+
+
+def test_pre_cool_starts_once_warmer_outside():
+    d = run(**NEGATIVE_FEED_IN, outdoor_c=24, indoor_c=20.3)
+    assert (d.rule, d.mode, d.setpoint_c) == (Rule.SPARE_SOLAR, HvacMode.COOL, 21.0)
+    assert d.reason == "Pre-cooling on negative feed-in (-0.8 c/kWh)"
+
+
+def test_pre_cool_before_expensive_waits_too():
+    d = run(
+        import_price=0.02, price_ahead_max=1.2, price_ahead_at="18:30", forecast_high_c=33, outdoor_c=22, indoor_c=23
+    )
+    assert d.rule != Rule.PRE_COOL
+    d = run(
+        import_price=0.02, price_ahead_max=1.2, price_ahead_at="18:30", forecast_high_c=33, outdoor_c=26, indoor_c=23
+    )
+    assert d.rule == Rule.PRE_COOL
+
+
+def test_pre_cool_without_an_outdoor_reading():
+    d = run(**NEGATIVE_FEED_IN, indoor_c=22)
     assert d.rule == Rule.SPARE_SOLAR
+
+
+def test_our_pre_cool_holds_the_target_once_cooler_outside():
+    d = run(**NEGATIVE_FEED_IN, outdoor_c=21, indoor_c=22.5, owns_ac=True, hvac_mode=HvacMode.COOL)
+    assert (d.rule, d.setpoint_c) == (Rule.COOLING, 23.0)
 
 
 def test_cooler_outside_does_not_block_heating_on_a_cold_day():

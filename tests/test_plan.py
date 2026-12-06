@@ -49,7 +49,9 @@ def test_6_december_shape():
     assert Kind.PRE_COOL in by_kind  # negative feed-in
     assert Kind.EVENING in by_kind
     first_pre_cool = next(w for w in windows if w.kind == Kind.PRE_COOL)
-    assert first_pre_cool.start == NOW.replace(hour=7)
+    # Feed-in turns negative at 07:00, but it's only warmer outside than a warm house
+    # (24.5 °C: 1.5 over the 23 °C target) from 11:00 (25 °C outside).
+    assert first_pre_cool.start == NOW.replace(hour=11)
     assert first_pre_cool.setpoint_c == 21.0
     assert windows[-1].kind == Kind.EVENING
     assert windows[-1].start == evening_from

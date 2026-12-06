@@ -25,7 +25,7 @@ rule that applies wins:
 | 4 | A window is open | Switch off what Smart Climate started |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
-| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
+| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
 | 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
 | 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
 | 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (battery discharging, or peak price): only cool once above the range, just back inside it, then stop |

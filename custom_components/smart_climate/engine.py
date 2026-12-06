@@ -14,8 +14,8 @@ Rules are evaluated in priority order; the first that applies wins:
 4. A window is open                      -> switch off what we started.
 5. Price spike                           -> fan only, unless far outside the range.
 6. After the evening off time            -> switch off what we started; don't start.
-7. Cheap power (spare solar, or cheap grid without draining the battery)
-                                         -> pre-cool to the bottom of the range, sooner
+7. Cheap power (spare solar, or cheap grid without draining the battery),
+   once it's warmer outside than in      -> pre-cool to the bottom of the range, sooner
                                             when the price forecast shows an expensive
                                             period coming (or pre-heat, if enabled).
 8. Cooler outside than in                -> switch off what we started: open up instead.
@@ -250,18 +250,23 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
         return Decision(Action.NONE, Rule.EVENING_OFF, "Evening: not starting the AC", details=details)
 
     # 7. Cheap power: store cool in the house, sooner if an expensive period is coming.
+    #    Only once it's warmer outside than in: before that the house isn't gaining heat.
+    warming = i.outdoor_c is None or i.outdoor_c > t
     if cheap and not i.night:
-        source = (
-            f"spare solar ({_fmt(round(exporting_kw, 1))} kW export)"
-            if spare
-            else f"cheap power ({_fmt(round(i.import_price * 100, 1))} c/kWh)"
-        )
-        if expensive_ahead and (hot_day or t >= mid) and t > low + 0.5:
+        if spare and i.export_price < 0:
+            source = f"negative feed-in ({_fmt(round(i.export_price * 100, 1))} c/kWh)"
+        elif spare:
+            source = f"spare solar ({_fmt(round(exporting_kw, 1))} kW export)"
+        else:
+            source = f"cheap power ({_fmt(round(i.import_price * 100, 1))} c/kWh)"
+        if not warming:
+            pass  # cooling waits until it's warmer outside; pre-heating below is unaffected
+        elif expensive_ahead and (hot_day or t >= mid) and t > low + 0.5:
             ahead = f"{_fmt(round(i.price_ahead_max * 100))} c/kWh" + (
                 f" at {i.price_ahead_at}" if i.price_ahead_at else ""
             )
             return run(Rule.PRE_COOL, f"Pre-cooling on {source} before {ahead}", HvacMode.COOL, low, "high")
-        if spare and (hot_day or t >= mid + 1):
+        elif spare and (hot_day or t >= mid + 1):
             return run(Rule.SPARE_SOLAR, f"Pre-cooling on {source}", HvacMode.COOL, low, "high")
         if spare and heat_allowed and t <= mid - 1:
             return run(Rule.SPARE_SOLAR, f"Pre-heating on {source}", HvacMode.HEAT, mid, "high")
