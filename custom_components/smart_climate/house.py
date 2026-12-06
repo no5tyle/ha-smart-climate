@@ -35,7 +35,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-LEARN_DAYS = 14
+LEARN_DAYS = 30  # as much history as the recorder keeps (raise purge_keep_days to match)
 FIRST_LEARN_DELAY_S = 120
 
 

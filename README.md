@@ -142,7 +142,7 @@ prices against the cheap, peak and spike thresholds; and the planned windows.
 ## The house model
 
 Every night (and two minutes after start) Smart Climate fits a small model of the house
-to the last 14 days of Home Assistant's history:
+to up to 30 days of Home Assistant's history (as much as the recorder keeps; its default is 10 days, so raise `purge_keep_days`):
 
     warming with the AC off (°C/h) = loss × (outside − inside) + sun × solar kW + offset
 
