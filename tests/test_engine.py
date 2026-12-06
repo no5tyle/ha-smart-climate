@@ -566,3 +566,50 @@ def test_small_battery_flows_are_not_coasting():
     d = run(battery_kw=0.4, indoor_c=24.5, owns_ac=True, hvac_mode=HvacMode.COOL)
     assert d.details["coasting"] is False
     assert run(battery_kw=0.6, indoor_c=24.5).details["coasting"] is True
+
+
+# --- 2026-12-06: short-cycling between pre-cool and coasting -------------------------
+
+HOT_AFTERNOON = dict(forecast_high_c=37, outdoor_c=35, solar_kw=4.9, battery_pct=95)
+
+
+def test_2026_12_06_battery_exporting_to_grid_is_not_coasting():
+    # PowerSync selling battery power: 5.6 kW out of the battery, 9.9 kW to the grid.
+    d = run(**HOT_AFTERNOON, battery_kw=5.6, grid_kw=-9.9, import_price=0.176, export_price=0.058, indoor_c=24.2)
+    assert d.details["coasting"] is False
+    assert d.action == Action.RUN  # 4.3 kW of solar is still going out: spare
+    # Battery export alone isn't spare solar
+    d = run(**HOT_AFTERNOON, battery_kw=5.6, grid_kw=-6.0, import_price=0.176, export_price=0.058, indoor_c=24.2)
+    assert d.details["spare_solar"] is False and d.details["coasting"] is False
+
+
+def test_battery_supplying_the_house_is_still_coasting():
+    d = run(**HOT_AFTERNOON, battery_kw=3.0, grid_kw=-1.0, import_price=0.176, indoor_c=24.2)
+    assert d.details["coasting"] is True
+
+
+def test_2026_12_06_short_run_is_finished_before_stopping():
+    running = dict(**HOT_AFTERNOON, hvac_mode=HvacMode.COOL, owns_ac=True, battery_kw=3, grid_kw=0.5)
+    d = run(**running, run_minutes=4, indoor_c=23.5, import_price=0.5)
+    assert d.rule == Rule.MIN_RUN and d.action == Action.NONE
+    assert d.details["wanted"] == "coasting"
+    assert run(**running, run_minutes=16, indoor_c=23.5, import_price=0.5).action == Action.OFF
+
+
+def test_window_and_evening_still_stop_a_short_run():
+    running = dict(hvac_mode=HvacMode.COOL, owns_ac=True, run_minutes=3, indoor_c=24)
+    assert run(**running, window_open=True).action == Action.OFF
+    assert run(**running, after_off_time=True).action == Action.OFF
+
+
+def test_2026_12_06_compressor_rests_before_restarting():
+    d = run(**HOT_AFTERNOON, off_minutes=4, indoor_c=24.5, curtailed=True)
+    assert d.rule == Rule.MIN_OFF and d.action == Action.NONE
+    assert d.details["wanted"] == "spare_solar"  # curtailed
+    assert run(**HOT_AFTERNOON, off_minutes=11, indoor_c=24.5, curtailed=True).action == Action.RUN
+
+
+def test_paid_to_import_acts_on_the_latest_price():
+    d = run(import_price=0.05, import_price_now=-0.02, grid_kw=0.5, indoor_c=23)
+    assert d.rule == Rule.PAID_TO_IMPORT
+    assert run(import_price=-0.01, import_price_now=0.20, grid_kw=0.5, indoor_c=23).rule != Rule.PAID_TO_IMPORT

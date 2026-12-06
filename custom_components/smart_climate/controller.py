@@ -64,6 +64,7 @@ from .house import HouseLearner
 from .learn import predict
 from .plan import build_slots, plan
 from .readings import (
+    Debounce,
     forecast_high_for_today,
     is_curtailed,
     is_on,
@@ -71,12 +72,17 @@ from .readings import (
     price_ahead,
     price_per_kwh,
     temperature_c,
+    time_weighted_mean,
     to_float,
     trend_per_hour,
 )
 from .tracker import AcState, CommandTracker
 
 _LOGGER = logging.getLogger(__name__)
+
+PRICE_SMOOTH_MINUTES = 30  # decide on a half-hour average, not each 5-minute price
+POWER_SMOOTH_MINUTES = 5  # battery and grid flows, averaged
+CURTAIL_HOLD_SECONDS = 180  # curtailment must hold this long before it counts
 
 # Fan speeds the engine asks for, and what to use on units without them.
 FAN_FALLBACKS = {"focus": ["focus", "high"], "high": ["high"], "medium": ["medium", "auto"], "auto": ["auto"]}
@@ -121,6 +127,10 @@ class SmartClimateController:
         self._energy_last: float | None = None
         self.predicted: list[tuple[float, float]] = []
         self.run_started: datetime | None = None
+        self._price_samples: list[tuple[float, float]] = []
+        self._battery_samples: list[tuple[float, float]] = []
+        self._grid_samples: list[tuple[float, float]] = []
+        self._curtailed = Debounce(CURTAIL_HOLD_SECONDS)
 
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -505,7 +515,8 @@ class SmartClimateController:
         if inputs.curtailed:
             price = 0.0  # solar that would have been thrown away
         elif inputs.grid_kw > 0.05:
-            price = max(inputs.import_price, 0.0)
+            now_price = inputs.import_price if inputs.import_price_now is None else inputs.import_price_now
+            price = max(now_price, 0.0)  # billed on the 5-minute price
         else:
             price = max(inputs.export_price, 0.0)  # solar or battery that could have been exported
         self.today["kwh"] = round(self.today["kwh"] + kwh, 3)
@@ -622,6 +633,18 @@ class SmartClimateController:
         )
 
         now_ts = dt_util.utcnow().timestamp()
+        steady_price = self._steady(self._price_samples, import_price, now_ts, PRICE_SMOOTH_MINUTES)
+        steady_battery = self._steady(self._battery_samples, battery_kw, now_ts, POWER_SMOOTH_MINUTES)
+        steady_grid = self._steady(self._grid_samples, grid_kw, now_ts, POWER_SMOOTH_MINUTES)
+        raw_curtailed = is_curtailed(curtailment.state, dict(curtailment.attributes)) if curtailment else False
+        curtailed = bool(self._curtailed.update(raw_curtailed, now_ts))
+        if self._curtailed.waiting:
+            self.schedule_evaluate(CURTAIL_HOLD_SECONDS + 5)
+        off_minutes = (
+            (dt_util.utcnow() - climate.last_changed).total_seconds() / 60
+            if climate is not None and mode in (HvacMode.OFF, HvacMode.FAN_ONLY)
+            else None
+        )
         if indoor is not None:
             self._indoor_samples = [(t, v) for t, v in self._indoor_samples if now_ts - t <= 3600]
             self._indoor_samples.append((now_ts, indoor))
@@ -632,16 +655,18 @@ class SmartClimateController:
         run_minutes = (dt_util.utcnow() - self.run_started).total_seconds() / 60 if self.run_started else None
 
         return Inputs(
-            curtailed=is_curtailed(curtailment.state, dict(curtailment.attributes)) if curtailment else False,
+            curtailed=curtailed,
+            off_minutes=off_minutes,
+            import_price_now=import_price,
             ac_kw=power_kw(ac_power.state, self._unit(ac_power)) if ac_power else None,
             fan_mode=climate.attributes.get("fan_mode") if climate else None,
             trend_c_per_h=trend_per_hour(self._indoor_samples, now_ts, self.settings.runaway_minutes),
             run_minutes=run_minutes,
             indoor_c=indoor,
             hvac_mode=mode,
-            import_price=import_price if import_price is not None else defaults.import_price,
+            import_price=steady_price if steady_price is not None else defaults.import_price,
             export_price=export_price if export_price is not None else defaults.export_price,
-            grid_kw=grid_kw if grid_kw is not None else 0.0,
+            grid_kw=steady_grid if steady_grid is not None else 0.0,
             solar_kw=solar_kw if solar_kw is not None else 0.0,
             battery_pct=to_float(battery.state) if battery else None,
             price_spike=is_on(spike.state) if spike else False,
@@ -650,11 +675,22 @@ class SmartClimateController:
             forecast_high_c=await self._async_forecast_high(),
             outdoor_c=outdoor_c,
             owns_ac=self.owns_ac,
-            battery_kw=battery_kw if battery_kw is not None else 0.0,
+            battery_kw=steady_battery if steady_battery is not None else 0.0,
             after_off_time=self.after_off_time(),
             price_ahead_max=ahead_max,
             price_ahead_at=f"{dt_util.as_local(ahead_at):%H:%M}" if ahead_at else None,
         )
+
+    @staticmethod
+    def _steady(samples: list[tuple[float, float]], value: float | None, now_ts: float, minutes: float) -> float | None:
+        """Add the latest reading to `samples` and return the average over `minutes`."""
+        if value is not None and (not samples or samples[-1][1] != value or now_ts - samples[-1][0] > 60):
+            samples.append((now_ts, value))
+        keep_from = now_ts - minutes * 60
+        while len(samples) > 1 and samples[1][0] <= keep_from:
+            samples.pop(0)
+        mean = time_weighted_mean(samples, now_ts, minutes)
+        return round(mean, 4) if mean is not None else None
 
     # ------------------------------------------------------------ decisions
 

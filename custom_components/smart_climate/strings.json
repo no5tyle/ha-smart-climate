@@ -159,7 +159,9 @@
           "coasting": "Coasting",
           "cooling": "Cooling",
           "heating": "Heating",
-          "comfortable": "Comfortable"
+          "comfortable": "Comfortable",
+          "min_run": "Finishing minimum run",
+          "min_off": "Resting compressor"
         }
       },
       "paused_until": {

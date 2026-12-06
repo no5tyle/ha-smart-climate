@@ -125,3 +125,26 @@ def test_is_curtailed(state, attrs, expected):
     from readings import is_curtailed
 
     assert is_curtailed(state, attrs) is expected
+
+
+def test_time_weighted_mean_holds_each_sample():
+    from readings import time_weighted_mean
+
+    # 0.53 for 5 min, then 0.17 for 25 min -> (0.53*5 + 0.17*25) / 30
+    samples = [(0, 0.53), (300, 0.17)]
+    assert time_weighted_mean(samples, 1800, 30) == pytest.approx((0.53 * 5 + 0.17 * 25) / 30)
+    # an older sample counts from the window start
+    assert time_weighted_mean([(-600, 1.0), (900, 0.0)], 1800, 30) == pytest.approx(0.5)
+    assert time_weighted_mean([], 100, 30) is None
+    assert time_weighted_mean([(100, 0.4)], 100, 30) == 0.4
+
+
+def test_debounce_needs_the_new_value_to_hold():
+    from readings import Debounce
+
+    d = Debounce(180)
+    assert d.update(False, 0) is False
+    assert d.update(True, 10) is False and d.waiting
+    assert d.update(False, 60) is False and not d.waiting  # flicker ignored
+    assert d.update(True, 100) is False
+    assert d.update(True, 290) is True and not d.waiting

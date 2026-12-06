@@ -39,6 +39,8 @@ const RULE_KIND = {
   night_off: 'night',
   night_hold: 'night',
   window_open: 'open_up',
+  min_run: 'hold',
+  min_off: 'coast',
 };
 
 const SERIES = {
@@ -307,7 +309,8 @@ class SmartClimateCard extends HTMLElement {
       ['Spare solar', d.spare_solar, 'Exporting a surplus with a full battery, or exporting costs money'],
       ['Cheap power', d.cheap, `Spare solar, or grid at ${cents(s.cheap_price, 0)} or less without draining the battery`],
       [`Expensive ahead${d.expensive_ahead && i.price_ahead_at ? ` (${cents(i.price_ahead_max, 0)} at ${i.price_ahead_at})` : ''}`, d.expensive_ahead, `${cents(s.peak_price, 0)} or more within ${s.lookahead_h} h`],
-      ['Coasting', d.coasting, 'Battery discharging or peak price: only cool above the range'],
+      ['Coasting', d.coasting, 'Battery powering the house, or peak price: only cool above the range'],
+      ['Compressor', ['min_run', 'min_off'].includes(d.rule), `Short-cycle guard: at least ${s.min_off_minutes ?? 10} min off, and ${s.min_run_minutes ?? 15} min per run`],
       ['Cooler outside', i.outdoor_c != null && i.indoor_c != null && i.outdoor_c <= i.indoor_c - (s.cooler_outside_c ?? 3), `${s.cooler_outside_c}° cooler outside than in`],
       ['Evening', i.after_off_time, 'Between the evening off time and sunrise'],
       ['Night', i.night, 'Night mode on'],
@@ -316,7 +319,7 @@ class SmartClimateCard extends HTMLElement {
     const readings = [
       ['Inside', i.indoor_c != null ? `${i.indoor_c} °C${i.trend_c_per_h != null ? ` (${i.trend_c_per_h > 0 ? '+' : ''}${i.trend_c_per_h} °C/h)` : ''}` : '–'],
       ['Outside', i.outdoor_c != null ? `${i.outdoor_c} °C` : '–'],
-      ['Import', cents(i.import_price)],
+      ['Import', `${cents(i.import_price)} (30 min avg)${i.import_price_now != null ? ` · now ${cents(i.import_price_now)}` : ''}`],
       ['Feed-in', cents(i.export_price)],
       ['Solar', i.solar_kw != null ? `${i.solar_kw.toFixed(1)} kW` : '–'],
       ['AC', i.ac_kw != null ? `${i.ac_kw.toFixed(1)} kW` : '–'],

@@ -239,6 +239,8 @@ def plan(
             outdoor_c=slot.outdoor_c,
             curtailed=base.curtailed and index == 0,  # only the live reading is known
             ac_kw=None,
+            off_minutes=None,  # the plan shows what each slot calls for, not compressor rests
+            import_price_now=None,
             forecast_high_c=forecast_high_for(slot.start) or base.forecast_high_c,
             after_off_time=slot.evening,
             price_ahead_max=ahead[0] if ahead else None,

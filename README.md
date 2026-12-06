@@ -28,9 +28,11 @@ rule that applies wins:
 | 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
 | 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
 | 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
-| 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (battery discharging, or peak price): only cool once above the range, just back inside it, then stop |
+| 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (the battery powering the house, not just exporting, or peak price): only cool once above the range, just back inside it, then stop |
 | 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 12 | Comfortable | Switch off what Smart Climate started |
+
+**Protecting the compressor.** Once Smart Climate starts the AC it runs for at least 15 minutes, and once the AC stops it stays off for at least 10, so a jumpy price or flickering curtailment can't short-cycle it. Only an open window, the evening off time or a price spike ends a run early. Decisions use a 30-minute average of the import price (being paid to import still acts at once), battery and grid flows averaged over 5 minutes, and curtailment only once it has held for 3 minutes.
 
 **Fan speed.** Runs use auto at the setpoint, medium while closing in, and high when
 storing cool on cheap power. Night and coasting cap the fan at medium. If the house is
@@ -61,7 +63,7 @@ air conditioner is required; each extra entity enables more rules:
 | Import / export price | Paid-to-import, price spikes, peak-price range widening ($/kWh or c/kWh) |
 | Price spike (binary sensor) | The retailer's spike flag |
 | Grid power, solar power, battery level | Spare-solar pre-cooling (W or kW; grid positive = importing, or tick the invert box) |
-| Battery power | Coasting when the battery is discharging (W or kW; positive = discharging, or tick the invert box) |
+| Battery power | Coasting when the battery is powering the house (discharge sold to the grid doesn't count) (W or kW; positive = discharging, or tick the invert box) |
 | Price forecast | Pre-cooling before expensive periods (a sensor with a `forecasts` list, e.g. Amber's General Forecast) |
 | Windows | Stops runs it started when a window opens; warns when the AC runs with one open |
 | Night mode switches | Night range; never starts the AC at night |

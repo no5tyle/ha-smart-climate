@@ -82,6 +82,8 @@ class Rule(StrEnum):
     COOLING = "cooling"
     HEATING = "heating"
     COMFORTABLE = "comfortable"
+    MIN_RUN = "min_run"  # wants the AC off, but the run is too short to stop yet
+    MIN_OFF = "min_off"  # wants the AC on, but the compressor is still resting
 
 
 @dataclass(frozen=True)
@@ -112,6 +114,8 @@ class Settings:
     cooler_outside_c: float = 3.0  # outside this much cooler than inside: open up instead
     runaway_over_c: float = 1.5  # this far from the setpoint and not improving: running away
     runaway_minutes: float = 15.0  # ...after the AC has been running this long
+    min_run_minutes: float = 15.0  # once started, run at least this long (protects the compressor)
+    min_off_minutes: float = 10.0  # once stopped, rest at least this long
 
 
 @dataclass(frozen=True)
@@ -140,6 +144,8 @@ class Inputs:
     run_minutes: float | None = None  # how long Smart Climate's current run has been going
     curtailed: bool = False  # solar is being curtailed (e.g. PowerSync blocking export): power is free
     ac_kw: float | None = None  # what the AC is drawing now
+    off_minutes: float | None = None  # how long the compressor has been off (None: long enough / unknown)
+    import_price_now: float | None = None  # the latest 5-minute price; import_price is smoothed
 
 
 @dataclass(frozen=True)
@@ -167,11 +173,36 @@ STORE_COOL_RULES = {"paid_to_import", "pre_cool", "spare_solar"}
 def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
     """Return the decision for one snapshot of inputs, with the fan speed chosen."""
     s = settings or Settings()
-    d = _decide(inputs, s)
+    d = _min_times(inputs, s, _decide(inputs, s))
     if d.action != Action.RUN or d.mode not in (HvacMode.COOL, HvacMode.HEAT, HvacMode.HEAT_COOL):
         return d
     fan, why = choose_fan(inputs, s, d)
     return replace(d, fan=fan, details={**d.details, "fan_reason": why})
+
+
+# Rules allowed to stop a run early: an open window, the evening off time and price spikes.
+STOP_EARLY_RULES = {Rule.WINDOW_OPEN, Rule.EVENING_OFF, Rule.PRICE_SPIKE, Rule.NO_TEMPERATURE}
+
+
+def _min_times(i: Inputs, s: Settings, d: Decision) -> Decision:
+    """Stop the AC short-cycling: a run lasts a minimum time, and so does a rest."""
+    running = i.hvac_mode not in (HvacMode.OFF, HvacMode.FAN_ONLY)
+    stopping = d.action in (Action.OFF, Action.FAN_ONLY)
+    if (
+        stopping
+        and running
+        and i.owns_ac
+        and i.run_minutes is not None
+        and i.run_minutes < s.min_run_minutes
+        and d.rule not in STOP_EARLY_RULES
+    ):
+        reason = f"Finishing a minimum run ({i.run_minutes:.0f} of {s.min_run_minutes:g} min), then: {d.reason}"
+        return Decision(Action.NONE, Rule.MIN_RUN, reason, details={**d.details, "wanted": d.rule.value})
+    starting = d.action == Action.RUN and d.mode not in (None, HvacMode.FAN_ONLY) and not running
+    if starting and i.off_minutes is not None and i.off_minutes < s.min_off_minutes:
+        reason = f"Resting the compressor ({i.off_minutes:.0f} of {s.min_off_minutes:g} min), then: {d.reason}"
+        return Decision(Action.NONE, Rule.MIN_OFF, reason, details={**d.details, "wanted": d.rule.value})
+    return d
 
 
 def choose_fan(i: Inputs, s: Settings, d: Decision) -> tuple[str, str]:
@@ -232,11 +263,16 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     exporting_kw = -i.grid_kw
     # While solar is curtailed the solar reading only shows what's used and the battery
     # wobbles as it balances: the power is free whatever those readings say.
+    # Battery power sold to the grid isn't spare solar: only count what the panels export.
+    solar_export_kw = exporting_kw - max(i.battery_kw, 0.0)
     spare = i.curtailed or (
         i.solar_kw > s.min_solar_kw
-        and ((exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0)
+        and ((solar_export_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0)
     )
-    on_battery = not i.curtailed and i.battery_kw >= s.coast_battery_kw
+    # Only battery power the house itself uses counts: discharge that goes out to the grid
+    # (e.g. PowerSync selling at a good price) isn't drained any further by running the AC.
+    battery_to_house_kw = i.battery_kw - max(exporting_kw, 0.0)
+    on_battery = not i.curtailed and battery_to_house_kw >= s.coast_battery_kw
     cheap = spare or (i.import_price <= s.cheap_price and not on_battery)
     expensive_ahead = i.price_ahead_max is not None and i.price_ahead_max >= s.peak_price
     coasting = not cheap and (on_battery or i.import_price >= s.peak_price)
@@ -273,8 +309,11 @@ def _decide(i: Inputs, s: Settings) -> Decision:
 
     # 3. Paid to import: extra load either earns money from the grid or soaks up
     #    exports that would cost money. Allowed even with windows open.
-    if i.import_price < 0 and (i.grid_kw > 0.05 or i.export_price <= 0):
-        price = f"{_fmt(round(i.import_price * 100, 1))} c/kWh"
+    # Being paid is acted on straight away (the latest 5-minute price); everything
+    # else uses the smoothed price so a jumpy market doesn't flip decisions.
+    paid = i.import_price if i.import_price_now is None else i.import_price_now
+    if paid < 0 and (i.grid_kw > 0.05 or i.export_price <= 0):
+        price = f"{_fmt(round(paid * 100, 1))} c/kWh"
         suffix = ", windows open" if i.window_open else ""
         if wants_heat:
             return run(Rule.PAID_TO_IMPORT, f"Paid to use power ({price}){suffix}", HvacMode.HEAT, mid, "high")

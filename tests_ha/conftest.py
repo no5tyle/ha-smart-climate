@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import time
+
 import pytest
 from homeassistant.core import HomeAssistant, SupportsResponse
 from pytest_homeassistant_custom_component.common import MockConfigEntry, async_mock_service
@@ -56,7 +58,17 @@ async def strathalbyn_midday(hass: HomeAssistant, freezer):
     freezer.move_to(MIDDAY)
 
 
-def set_ac(hass: HomeAssistant, mode: str = "off", temp: float = 23.0, setpoint: float | None = 22.0, fan="auto"):
+def set_ac(
+    hass: HomeAssistant,
+    mode: str = "off",
+    temp: float = 23.0,
+    setpoint: float | None = 22.0,
+    fan="auto",
+    rested: bool = True,
+):
+    """Set the AC; by default it has been in this mode long enough for the compressor to rest."""
+    old = hass.states.get(CLIMATE)
+    changed = old is None or old.state != mode
     hass.states.async_set(
         CLIMATE,
         mode,
@@ -68,6 +80,7 @@ def set_ac(hass: HomeAssistant, mode: str = "off", temp: float = 23.0, setpoint:
             "hvac_modes": ["off", "cool", "heat", "heat_cool", "dry", "fan_only"],
             "friendly_name": "AC",
         },
+        timestamp=(time.time() - 3600) if (rested and changed) else None,
     )
 
 

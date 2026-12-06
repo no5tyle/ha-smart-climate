@@ -135,3 +135,51 @@ def is_curtailed(state: str | None, attributes: dict | None = None) -> bool:
     if (attributes or {}).get("control_state") == "curtailed":
         return True
     return str(state).strip().lower() in {"active", "on", "curtailed", "true"}
+
+
+def time_weighted_mean(samples: list[tuple[float, float]], now: float, window_minutes: float) -> float | None:
+    """Mean of (unix seconds, value) samples over the last window, each held until the next.
+
+    The sample in force at the start of the window counts from the window start. None
+    with no samples; the latest sample alone when the window has no length yet.
+    """
+    if not samples:
+        return None
+    start = now - window_minutes * 60
+    ordered = sorted(samples)
+    before = [s for s in ordered if s[0] <= start]
+    inside = [s for s in ordered if s[0] > start]
+    points = ([(start, before[-1][1])] if before else []) + inside
+    if not points:
+        return None
+    total = weight = 0.0
+    for (t, v), nxt in zip(points, [p[0] for p in points[1:]] + [now], strict=True):
+        span = max(nxt - t, 0.0)
+        total += v * span
+        weight += span
+    return total / weight if weight > 0 else points[-1][1]
+
+
+class Debounce:
+    """A value that only changes once a new reading has held for `hold_seconds`."""
+
+    def __init__(self, hold_seconds: float) -> None:
+        self.hold_seconds = hold_seconds
+        self.value: object = None
+        self._pending: object = None
+        self._since: float | None = None
+
+    def update(self, raw: object, now: float) -> object:
+        """Feed the latest reading; return the steady value."""
+        if self.value is None or raw == self.value:
+            self.value, self._pending, self._since = raw, None, None
+        elif raw != self._pending:
+            self._pending, self._since = raw, now
+        elif self._since is not None and now - self._since >= self.hold_seconds:
+            self.value, self._pending, self._since = raw, None, None
+        return self.value
+
+    @property
+    def waiting(self) -> bool:
+        """Whether a different reading is waiting to take over."""
+        return self._since is not None
