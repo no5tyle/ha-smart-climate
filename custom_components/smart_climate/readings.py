@@ -124,3 +124,14 @@ def trend_per_hour(samples: list[tuple[float, float]], now: float, window_minute
         return None
     slope = sum((t - mean_t) * (v - mean_v) for t, v in recent) / var
     return round(slope * 3600, 2)
+
+
+def is_curtailed(state: str | None, attributes: dict | None = None) -> bool:
+    """Whether a curtailment entity says solar is being curtailed.
+
+    PowerSync's DC Solar Curtailment reads Active / Pending / Normal with a
+    control_state attribute; a binary sensor or switch reads on/off.
+    """
+    if (attributes or {}).get("control_state") == "curtailed":
+        return True
+    return str(state).strip().lower() in {"active", "on", "curtailed", "true"}

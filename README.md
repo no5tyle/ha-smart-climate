@@ -138,3 +138,27 @@ It shows status chips, why it's doing what it's doing (the factors that are on),
 timeline with the plan strip (past rules and planned windows), when the AC ran,
 inside/outside temperatures against the comfort range and target, and import/feed-in
 prices against the cheap, peak and spike thresholds; and the planned windows.
+
+## The house model
+
+Every night (and two minutes after start) Smart Climate fits a small model of the house
+to the last 14 days of Home Assistant's history:
+
+    warming with the AC off (°C/h) = loss × (outside − inside) + sun × solar kW + offset
+
+It uses only periods when the AC has been off for 45 minutes and the windows are shut.
+The sun is Solcast's estimate of what the panels could make now (PowerSync's
+Solar Forecast Current), which curtailment doesn't cap; without it, the weather's UV
+index. With the AC power sensor it also learns the AC's typical draw. Everything is
+read from Home Assistant: Solcast is never called.
+
+The plan uses the model and PowerSync's Solcast forecast to predict the inside
+temperature through the day (shown dashed on the card), and estimates the energy and
+cost of each pre-cool window. With an AC energy meter, the card shows today's AC
+energy and cost: free while solar is curtailed, the import price when importing,
+and otherwise the feed-in price you gave up.
+
+**Curtailment.** With a curtailment entity (PowerSync's DC Solar Curtailment), solar
+being curtailed counts as free power: the AC pre-cools regardless of the solar and
+battery readings, which wobble while the battery balances. Battery flows under
+0.5 kW never count as running on the battery.

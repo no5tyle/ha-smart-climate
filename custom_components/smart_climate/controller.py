@@ -23,10 +23,13 @@ from homeassistant.helpers.sun import get_astral_event_date
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CONF_AC_ENERGY,
+    CONF_AC_POWER,
     CONF_BATTERY,
     CONF_BATTERY_INVERT,
     CONF_BATTERY_POWER,
     CONF_CLIMATE,
+    CONF_CURTAILMENT,
     CONF_EXPORT_FORECAST,
     CONF_EXPORT_PRICE,
     CONF_GRID_INVERT,
@@ -40,6 +43,8 @@ from .const import (
     CONF_OUTDOOR_TEMP,
     CONF_PRICE_FORECAST,
     CONF_PRICE_SPIKE,
+    CONF_SOLAR_FORECAST,
+    CONF_SOLAR_POTENTIAL,
     CONF_SOLAR_POWER,
     CONF_WEATHER,
     CONF_WINDOW_DELAY_SECONDS,
@@ -55,9 +60,12 @@ from .const import (
     STORAGE_VERSION,
 )
 from .engine import Action, Decision, HvacMode, Inputs, Rule, Settings, decide
+from .house import HouseLearner
+from .learn import predict
 from .plan import build_slots, plan
 from .readings import (
     forecast_high_for_today,
+    is_curtailed,
     is_on,
     power_kw,
     price_ahead,
@@ -108,6 +116,10 @@ class SmartClimateController:
         self.plan_windows: list[dict] = []
         self.plan_generated: datetime | None = None
         self._indoor_samples: list[tuple[float, float]] = []
+        self.house = HouseLearner(hass, self)
+        self.today: dict[str, Any] = {"date": None, "kwh": 0.0, "cost": 0.0, "free_kwh": 0.0}
+        self._energy_last: float | None = None
+        self.predicted: list[tuple[float, float]] = []
         self.run_started: datetime | None = None
 
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
@@ -136,6 +148,7 @@ class SmartClimateController:
                 CONF_SOLAR_POWER,
                 CONF_BATTERY,
                 CONF_BATTERY_POWER,
+                CONF_CURTAILMENT,
                 CONF_PRICE_FORECAST,
                 CONF_OUTDOOR_TEMP,
             )
@@ -155,6 +168,10 @@ class SmartClimateController:
                 self._schedule_hold_end()
         if cmd := saved.get("last_command"):
             self.tracker.record(cmd["mode"], cmd.get("setpoint"), cmd.get("fan"), cmd.get("at", 0))
+        if (today := saved.get("today")) and today.get("date") == dt_util.now().date().isoformat():
+            self.today = today
+        self._energy_last = to_float(saved.get("energy_last"))
+        await self.house.async_load()
 
         # Only the decision-relevant inputs; noisy power sensors are read on the timer.
         triggers = [
@@ -172,6 +189,7 @@ class SmartClimateController:
         interval = timedelta(minutes=self.options.get(CONF_INTERVAL_MINUTES, DEFAULT_INTERVAL_MINUTES))
         self._unsubs.append(async_track_time_interval(self.hass, self._on_interval, interval))
         self._schedule_off_time()
+        self._unsubs.extend(self.house.schedule())
 
     async def async_stop(self) -> None:
         """Stop listening and save state."""
@@ -190,6 +208,8 @@ class SmartClimateController:
                 "owns_ac": self.owns_ac,
                 "hold_until": self.hold_until.isoformat() if self.hold_until else None,
                 "last_command": asdict(cmd) if cmd else None,
+                "today": self.today,
+                "energy_last": self._energy_last,
             }
         )
 
@@ -411,6 +431,88 @@ class SmartClimateController:
             temps.append(self._forecast_high)
         return max(temps) if temps else None
 
+    def _solar_series(self) -> tuple[float, list[float]] | None:
+        """PowerSync's Solcast forecast as (start unix seconds, 5-minute kW values). Never calls Solcast."""
+        state = self._state(self.options.get(CONF_SOLAR_FORECAST))
+        if state is None:
+            return None
+        values = state.attributes.get("raw_forecast_values_kw") or state.attributes.get("forecast_values_kw")
+        if not isinstance(values, list) or not values:
+            return None
+        start = state.last_updated.timestamp() // 300 * 300
+        return start, [to_float(v) or 0.0 for v in values]
+
+    def _sun_at(self, when: datetime | float) -> float | None:
+        """Forecast solar potential (kW) at a time; the live estimate before the forecast starts."""
+        ts = when.timestamp() if isinstance(when, datetime) else when
+        series = self._solar_series()
+        if series is None:
+            return None
+        start, values = series
+        idx = int((ts - start) // 300)
+        if idx < 0:
+            potential = self._state(self.options.get(CONF_SOLAR_POTENTIAL))
+            return power_kw(potential.state, self._unit(potential)) if potential else values[0]
+        return values[idx] if idx < len(values) else 0.0
+
+    def _predict(self, inputs: Inputs, rows: list[dict]) -> list[tuple[float, float]]:
+        """The house's temperature through the plan, if the model is good enough."""
+        model = self.house.model
+        if model is None or not model.reliable or inputs.indoor_c is None or not rows:
+            return []
+        limits: list[tuple[float, float, float | None, float | None]] = []
+        high = self.settings.day_max_c
+        for row in rows:
+            start = dt_util.parse_datetime(row["start"]).timestamp()
+            end = dt_util.parse_datetime(row["end"]).timestamp()
+            kind, setpoint = row["kind"], row["setpoint"]
+            cool_to = setpoint if kind in ("pre_cool", "blast") else None
+            ceiling = setpoint + 0.5 if kind == "hold" and setpoint is not None else high if kind == "coast" else None
+            limits.append((start, end, cool_to, ceiling))
+
+        def limit_at(ts: float) -> tuple[float | None, float | None]:
+            for start, end, cool_to, ceiling in limits:
+                if start <= ts < end:
+                    return cool_to, ceiling
+            return None, None
+
+        def outdoor_at(ts: float) -> float | None:
+            return self._outdoor_at(dt_util.utc_from_timestamp(ts))
+
+        return predict(
+            model,
+            inputs.indoor_c,
+            limits[0][0],
+            limits[-1][1],
+            outdoor_at,
+            lambda ts: self._sun_at(ts),
+            limit_at,
+        )
+
+    def _track_energy(self, inputs: Inputs) -> None:
+        """Add the AC's energy since the last reading to today's totals, valued at what it cost."""
+        meter = self._state(self.options.get(CONF_AC_ENERGY))
+        reading = to_float(meter.state) if meter else None
+        today = dt_util.now().date().isoformat()
+        if self.today.get("date") != today:
+            self.today = {"date": today, "kwh": 0.0, "cost": 0.0, "free_kwh": 0.0}
+        if reading is None:
+            return
+        last, self._energy_last = self._energy_last, reading
+        if last is None or not 0 <= reading - last < 5:
+            return  # first reading, a meter reset or a gap
+        kwh = reading - last
+        if inputs.curtailed:
+            price = 0.0  # solar that would have been thrown away
+        elif inputs.grid_kw > 0.05:
+            price = max(inputs.import_price, 0.0)
+        else:
+            price = max(inputs.export_price, 0.0)  # solar or battery that could have been exported
+        self.today["kwh"] = round(self.today["kwh"] + kwh, 3)
+        self.today["cost"] = round(self.today["cost"] + kwh * price, 4)
+        if price == 0:
+            self.today["free_kwh"] = round(self.today["free_kwh"] + kwh, 3)
+
     async def async_build_plan(self, inputs: Inputs) -> None:
         """Project the next day from the price and weather forecasts."""
         o = self.options
@@ -427,6 +529,7 @@ class SmartClimateController:
             outdoor_at=self._outdoor_at,
             is_daylight=self.is_daylight,
             is_evening=self.after_off_time,
+            solar_at=self._sun_at,
         )
         rows, windows = plan(
             slots,
@@ -435,8 +538,38 @@ class SmartClimateController:
             forecast_high_for=self._forecast_high_for,
             fmt_time=lambda t: f"{dt_util.as_local(t):%H:%M}",
         )
+        self.predicted = self._predict(inputs, rows)
+        if self.predicted:
+            path = dict(self.predicted)
+            times = sorted(path)
+
+            def temp_at(iso: str) -> float | None:
+                ts = dt_util.parse_datetime(iso).timestamp()
+                earlier = [t for t in times if t <= ts]
+                return path[earlier[-1]] if earlier else None
+
+            for row in rows:
+                row["predicted"] = temp_at(row["end"])
+        cool_kw = self.house.model.cool_kw if self.house.model else None
+        window_dicts = []
+        for w in windows:
+            d = w.as_dict()
+            if self.predicted:
+                d["predicted"] = {"start": temp_at(d["start"]), "end": temp_at(d["end"])}
+            if cool_kw and w.kind.value in ("pre_cool", "blast"):
+                kwh = cost = 0.0
+                for row in rows:
+                    if row["kind"] == w.kind.value and d["start"] <= row["start"] < d["end"]:
+                        hours = (
+                            dt_util.parse_datetime(row["end"]) - dt_util.parse_datetime(row["start"])
+                        ).total_seconds() / 3600
+                        free = (row["export"] is not None and row["export"] < 0) or inputs.curtailed
+                        kwh += cool_kw * hours
+                        cost += 0.0 if free else cool_kw * hours * max(row["import"] or 0.0, 0.0)
+                d["estimate"] = {"kwh": round(kwh, 1), "cost": round(cost, 2)}
+            window_dicts.append(d)
         self.plan_rows = rows
-        self.plan_windows = [w.as_dict() for w in windows]
+        self.plan_windows = window_dicts
         self.plan_generated = dt_util.utcnow()
 
     async def async_gather_inputs(self) -> Inputs:
@@ -460,6 +593,8 @@ class SmartClimateController:
         solar = self._state(o.get(CONF_SOLAR_POWER))
         battery = self._state(o.get(CONF_BATTERY))
         battery_power = self._state(o.get(CONF_BATTERY_POWER))
+        curtailment = self._state(o.get(CONF_CURTAILMENT))
+        ac_power = self._state(o.get(CONF_AC_POWER))
         forecast = self._state(o.get(CONF_PRICE_FORECAST))
         spike = self._state(o.get(CONF_PRICE_SPIKE))
         outdoor = self._state(o.get(CONF_OUTDOOR_TEMP))
@@ -495,6 +630,8 @@ class SmartClimateController:
         run_minutes = (dt_util.utcnow() - self.run_started).total_seconds() / 60 if self.run_started else None
 
         return Inputs(
+            curtailed=is_curtailed(curtailment.state, dict(curtailment.attributes)) if curtailment else False,
+            ac_kw=power_kw(ac_power.state, self._unit(ac_power)) if ac_power else None,
             fan_mode=climate.attributes.get("fan_mode") if climate else None,
             trend_c_per_h=trend_per_hour(self._indoor_samples, now_ts, self.settings.runaway_minutes),
             run_minutes=run_minutes,
@@ -529,6 +666,7 @@ class SmartClimateController:
         decision = decide(inputs, self.settings)
         self.last_inputs, self.last_decision = inputs, decision
         self.last_evaluated = dt_util.utcnow()
+        self._track_energy(inputs)
         try:
             await self.async_build_plan(inputs)
         except Exception:  # noqa: BLE001 - the plan is for display; never let it stop control
@@ -758,6 +896,18 @@ class SmartClimateController:
             if d
             else None,
             "last_command": asdict(self.tracker.last) if self.tracker.last else None,
+            "today": self.today,
+            "house": {
+                **self.house.as_dict(),
+                "drift_now": round(
+                    self.house.model.drift(
+                        self.last_inputs.indoor_c, self.last_inputs.outdoor_c, self._sun_at(dt_util.utcnow())
+                    ),
+                    2,
+                )
+                if self.house.model and self.last_inputs and self.last_inputs.indoor_c is not None
+                else None,
+            },
             "entities": {
                 "climate": self.climate_id,
                 "indoor": self.options.get(CONF_INDOOR_TEMP),
@@ -765,6 +915,7 @@ class SmartClimateController:
                 "weather": self.options.get(CONF_WEATHER),
                 "import_price": self.options.get(CONF_IMPORT_PRICE),
                 "export_price": self.options.get(CONF_EXPORT_PRICE),
+                "ac_power": self.options.get(CONF_AC_POWER),
             },
         }
 

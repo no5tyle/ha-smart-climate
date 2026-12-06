@@ -264,7 +264,8 @@ class SmartClimateCard extends HTMLElement {
         <div class="chart" id="chart"></div>
         <div class="section">Planned windows</div>
         <div class="windows">${windows.map((w) => this._window(w, snap)).join('') || '<div class="empty">No price forecast yet.</div>'}</div>
-        <div class="foot">Plan updated ${plan.generated_at ? esc(this._fmtTime(new Date(plan.generated_at))) : '–'}. The plan assumes the house is warm; the battery and the real indoor temperature decide live.</div>
+        ${this._houseModel(snap)}
+        <div class="foot">Plan updated ${plan.generated_at ? esc(this._fmtTime(new Date(plan.generated_at))) : '–'}. Each window's rule assumes a warm house; the predicted inside temperature comes from the house model. Live decisions use the real temperature and battery.</div>
       </ha-card>`;
     this._drawChart(this.shadowRoot.getElementById('chart'), snap, slots);
   }
@@ -290,6 +291,8 @@ class SmartClimateCard extends HTMLElement {
       ['Fan', i.fan_mode ? `${i.fan_mode}${d.fan && d.fan !== i.fan_mode && d.action === 'run' ? ` → ${d.fan}` : ''}` : '–'],
       ['Evening off', snap.evening_off ? snap.off_time : 'Off'],
     ];
+    const t = snap.today;
+    if (t && t.kwh) chips.push(['AC today', `${t.kwh.toFixed(1)} kWh · ${cents(t.cost, 0).replace(/^0c$/, '$0')}${t.free_kwh ? ` (${t.free_kwh.toFixed(1)} kWh free)` : ''}`]);
     return chips.map(([k, v]) => `<span class="chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join('');
   }
 
@@ -300,6 +303,7 @@ class SmartClimateCard extends HTMLElement {
     const reason = this._hass.states[this._ids().reason]?.state || d.reason || '';
     const factors = [
       [`Hot day${i.forecast_high_c != null ? ` (${i.forecast_high_c}°)` : ''}`, d.hot_day, `Forecast high ${s.hot_day_c}° or more`],
+      ['Curtailed', i.curtailed, 'Solar is being curtailed: the AC runs on power that would be thrown away'],
       ['Spare solar', d.spare_solar, 'Exporting a surplus with a full battery, or exporting costs money'],
       ['Cheap power', d.cheap, `Spare solar, or grid at ${cents(s.cheap_price, 0)} or less without draining the battery`],
       [`Expensive ahead${d.expensive_ahead && i.price_ahead_at ? ` (${cents(i.price_ahead_max, 0)} at ${i.price_ahead_at})` : ''}`, d.expensive_ahead, `${cents(s.peak_price, 0)} or more within ${s.lookahead_h} h`],
@@ -315,6 +319,8 @@ class SmartClimateCard extends HTMLElement {
       ['Import', cents(i.import_price)],
       ['Feed-in', cents(i.export_price)],
       ['Solar', i.solar_kw != null ? `${i.solar_kw.toFixed(1)} kW` : '–'],
+      ['AC', i.ac_kw != null ? `${i.ac_kw.toFixed(1)} kW` : '–'],
+      ['Off, the house would', snap.house?.drift_now != null && snap.house?.model?.reliable ? `${snap.house.drift_now > 0 ? 'warm' : 'cool'} ${Math.abs(snap.house.drift_now).toFixed(1)} °C/h` : '–'],
       ['Battery', i.battery_pct != null ? `${Math.round(i.battery_pct)}% ${i.battery_kw > 0.05 ? '↓' : i.battery_kw < -0.05 ? '↑' : ''}${i.battery_kw != null ? ` ${Math.abs(i.battery_kw).toFixed(1)} kW` : ''}` : '–'],
     ];
     return `
@@ -328,17 +334,35 @@ class SmartClimateCard extends HTMLElement {
       </div>`;
   }
 
+  _houseModel(snap) {
+    const h = snap.house;
+    if (!h) return '';
+    const m = h.model;
+    let body = esc(h.status || '');
+    if (m) {
+      const parts = [
+        `With the AC off the house warms <b>${esc(m.loss_per_h.toFixed(2))} °C/h</b> for every degree hotter outside`,
+        m.sun_per_h ? `and <b>${esc(m.sun_per_h.toFixed(2))} °C/h</b> per kW of sun` : '',
+      ];
+      body = `${parts.filter(Boolean).join(' ')}.${m.cool_kw ? ` The AC typically draws <b>${esc(m.cool_kw)} kW</b> when cooling.` : ''} <span class="muted">${esc(h.status)}${h.fitted_at ? `, ${esc(this._fmtTime(new Date(h.fitted_at), true))}` : ''}.</span>`;
+    }
+    return `<div class="section">House model</div><div class="house">${body}</div>`;
+  }
+
   _legend(windows) {
     const used = new Set(windows.map((w) => w.kind));
     for (const r of this._history?.rules || []) if (r.v) used.add(r.v);
     const kinds = Object.keys(KINDS).filter((k) => used.has(k));
     const swatch = (color, label, line = false) =>
-      `<span class="key"><span class="${line ? 'line' : 'box'}" style="background:${color}"></span>${esc(label)}</span>`;
+      line === 'dash'
+        ? `<span class="key"><span class="line dash" style="color:${color}"></span>${esc(label)}</span>`
+        : `<span class="key"><span class="${line ? 'line' : 'box'}" style="background:${color}"></span>${esc(label)}</span>`;
     return [
       ...kinds.map((k) => swatch(this._color(KINDS[k]), KINDS[k].label)),
       '<span class="gap"></span>',
       swatch(this._color(SERIES.inside), 'Inside', true),
       swatch(this._color(SERIES.outside), 'Outside', true),
+      swatch(this._color(SERIES.inside), 'Inside (predicted)', 'dash'),
       swatch('var(--secondary-text-color)', 'AC setpoint / plan', true),
       swatch(this._color(SERIES.import), 'Import price', true),
       swatch(this._color(SERIES.export), 'Feed-in price', true),
@@ -354,7 +378,11 @@ class SmartClimateCard extends HTMLElement {
       st
         ? `<div class="price"><b>${esc(cents(st.avg))}</b> <span class="muted">${esc(label)}</span><div class="range"><span class="lo">${esc(cents(st.min))}</span> – <span class="hi">${esc(cents(st.max))}</span></div></div>`
         : '';
-    const temps = w.outdoor ? `${Math.round(w.outdoor.min)}–${Math.round(w.outdoor.max)}° outside` : '';
+    const temps = [
+      w.outdoor ? `${Math.round(w.outdoor.min)}–${Math.round(w.outdoor.max)}° outside` : '',
+      w.predicted?.start != null && w.predicted?.end != null ? `inside ${w.predicted.start.toFixed(1)} → ${w.predicted.end.toFixed(1)}°` : '',
+      w.estimate ? `≈ ${w.estimate.kwh} kWh, ≈ ${w.estimate.cost ? '$' + w.estimate.cost.toFixed(2) : 'free'}` : '',
+    ].filter(Boolean).join(' · ');
     return `
       <div class="window" style="--k:${color}">
         <span class="tag">${esc(k.tag)}</span>
@@ -478,6 +506,7 @@ class SmartClimateCard extends HTMLElement {
       ...(h.inside || []).map((p) => p.v),
       ...(h.outside || []).map((p) => p.v),
       ...slots.map((sl) => sl.outdoor),
+      ...slots.map((sl) => sl.predicted),
       s.day_min_c,
       s.day_max_c,
     ].filter((v) => v != null);
@@ -533,6 +562,8 @@ class SmartClimateCard extends HTMLElement {
     path(extendToNow(h.outside || []), yT, { stroke: this._color(SERIES.outside) });
     path(stepPts(slots, 'outdoor'), yT, { stroke: this._color(SERIES.outside), 'stroke-dasharray': '4 3', opacity: 0.8 });
     path(extendToNow(h.inside || []), yT, { stroke: this._color(SERIES.inside) });
+    const predicted = [{ t: now, v: snap.inputs?.indoor_c }, ...slots.filter((sl) => sl.predicted != null).map((sl) => ({ t: sl.endD, v: sl.predicted }))];
+    if (predicted.length > 1) path(predicted, yT, { stroke: this._color(SERIES.inside), 'stroke-dasharray': '4 3', opacity: 0.9 });
 
     // --- price panel: linear around the thresholds that drive decisions; a
     // spike above the cap is clipped and labelled with its peak.
@@ -628,7 +659,7 @@ class SmartClimateCard extends HTMLElement {
       const kind = kindAt(t);
       const rows = [
         ['Plan', kind ? KINDS[kind]?.label : '–', kind ? this._color(KINDS[kind]) : null],
-        ['Inside', future ? '–' : fmtT(at(h.inside, t)), this._color(SERIES.inside)],
+        [future ? 'Inside (predicted)' : 'Inside', fmtT(future ? sl?.predicted : at(h.inside, t)), this._color(SERIES.inside)],
         ['Outside', fmtT(future ? sl?.outdoor : at(h.outside, t)), this._color(SERIES.outside)],
         [future ? 'Planned setpoint' : 'AC setpoint', fmtT(future ? sl?.setpoint : at(h.setpoint, t)), 'var(--secondary-text-color)'],
         ['Import', cents(future ? sl?.import : at(h.imp, t)), this._color(SERIES.import)],
@@ -700,6 +731,8 @@ class SmartClimateCard extends HTMLElement {
       .box { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
       .line { width: 14px; height: 2px; display: inline-block; }
       .gap { width: 8px; }
+      .line.dash { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px); }
+      .house { font-size: 13px; color: var(--primary-text-color); line-height: 1.5; }
       .chart { position: relative; }
       .chart svg { display: block; touch-action: pan-y; }
       .tip { position: absolute; display: none; pointer-events: none; background: var(--card-background-color);

@@ -542,3 +542,27 @@ def test_pre_cool_running_away_boosts():
     assert (d.rule, d.setpoint_c, d.fan) == (Rule.SPARE_SOLAR, 21.0, "high")  # 1 °C over: not running away
     d = run(**NEGATIVE_FEED_IN, outdoor_c=34, indoor_c=23, **COOLING_RUN, trend_c_per_h=0.2, run_minutes=30)
     assert d.fan == "focus"
+
+
+# --- Curtailment ------------------------------------------------------------------------------
+
+CURTAILED = dict(curtailed=True, solar_kw=6.3, battery_pct=88, battery_kw=0.27, export_price=0.01, forecast_high_c=37)
+
+
+def test_2026_12_06_curtailed_solar_is_free_despite_battery_wobble():
+    """11:37: PowerSync curtailing, 6.3 kW solar, AC 3.9 kW, battery wobbling 0.27 kW out."""
+    d = run(**CURTAILED, ac_kw=3.9, outdoor_c=34, indoor_c=22, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=5)
+    assert (d.rule, d.setpoint_c, d.fan) == (Rule.SPARE_SOLAR, 21.0, "high")
+    assert d.reason == "Pre-cooling on curtailed solar"
+    assert d.details["coasting"] is False
+
+
+def test_curtailment_overrides_a_big_battery_reading():
+    d = run(**{**CURTAILED, "battery_kw": 2.0}, outdoor_c=34, indoor_c=24)
+    assert d.rule == Rule.SPARE_SOLAR
+
+
+def test_small_battery_flows_are_not_coasting():
+    d = run(battery_kw=0.4, indoor_c=24.5, owns_ac=True, hvac_mode=HvacMode.COOL)
+    assert d.details["coasting"] is False
+    assert run(battery_kw=0.6, indoor_c=24.5).details["coasting"] is True

@@ -51,6 +51,7 @@ class Slot:
     outdoor_c: float | None = None
     daylight: bool = True
     evening: bool = False
+    solar_kw: float | None = None  # forecast solar for the period, if known
 
 
 @dataclass
@@ -106,6 +107,7 @@ def build_slots(
     outdoor_at: Callable[[datetime], float | None] = lambda _: None,
     is_daylight: Callable[[datetime], bool] = lambda _: True,
     is_evening: Callable[[datetime], bool] = lambda _: False,
+    solar_at: Callable[[datetime], float | None] = lambda _: None,
     horizon_h: float = 24,
 ) -> list[Slot]:
     """Turn price forecasts (Amber format) into slots from now to the horizon."""
@@ -145,6 +147,7 @@ def build_slots(
                 outdoor_c=outdoor_at(middle),
                 daylight=is_daylight(middle),
                 evening=is_evening(middle),
+                solar_kw=solar_at(middle),
             )
         )
     return slots
@@ -231,7 +234,7 @@ def plan(
             export_price=slot.export_price if slot.export_price is not None else base.export_price,
             price_spike=slot.spike,
             grid_kw=0.0,
-            solar_kw=2.0 if slot.daylight else 0.0,
+            solar_kw=slot.solar_kw if slot.solar_kw is not None else (2.0 if slot.daylight else 0.0),
             battery_kw=0.0,
             outdoor_c=slot.outdoor_c,
             forecast_high_c=forecast_high_for(slot.start) or base.forecast_high_c,

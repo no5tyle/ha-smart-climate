@@ -107,7 +107,7 @@ class Settings:
     spike_tolerance_c: float = 2.0  # how far outside the range before ignoring a spike
     min_solar_kw: float = 0.5  # below this the sun isn't really up
     cheap_price: float = 0.10  # $/kWh; grid power this cheap counts as cheap
-    coast_battery_kw: float = 0.3  # battery discharge above this means coasting
+    coast_battery_kw: float = 0.5  # battery discharge above this means coasting (smaller flows are balancing)
     lookahead_h: float = 3.0  # how far ahead to look for expensive prices (read by the HA layer)
     cooler_outside_c: float = 3.0  # outside this much cooler than inside: open up instead
     runaway_over_c: float = 1.5  # this far from the setpoint and not improving: running away
@@ -138,6 +138,8 @@ class Inputs:
     fan_mode: str | None = None  # the AC's fan speed now
     trend_c_per_h: float | None = None  # indoor temperature trend over the runaway window
     run_minutes: float | None = None  # how long Smart Climate's current run has been going
+    curtailed: bool = False  # solar is being curtailed (e.g. PowerSync blocking export): power is free
+    ac_kw: float | None = None  # what the AC is drawing now
 
 
 @dataclass(frozen=True)
@@ -228,10 +230,13 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     running = i.hvac_mode not in (HvacMode.OFF, HvacMode.FAN_ONLY)
 
     exporting_kw = -i.grid_kw
-    spare = i.solar_kw > s.min_solar_kw and (
-        (exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0
+    # While solar is curtailed the solar reading only shows what's used and the battery
+    # wobbles as it balances: the power is free whatever those readings say.
+    spare = i.curtailed or (
+        i.solar_kw > s.min_solar_kw
+        and ((exporting_kw >= s.surplus_kw and (i.battery_pct or 0) >= s.battery_full_pct) or i.export_price < 0)
     )
-    on_battery = i.battery_kw >= s.coast_battery_kw
+    on_battery = not i.curtailed and i.battery_kw >= s.coast_battery_kw
     cheap = spare or (i.import_price <= s.cheap_price and not on_battery)
     expensive_ahead = i.price_ahead_max is not None and i.price_ahead_max >= s.peak_price
     coasting = not cheap and (on_battery or i.import_price >= s.peak_price)
@@ -303,7 +308,9 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     #    Only once it's warmer outside than in: before that the house isn't gaining heat.
     warming = i.outdoor_c is None or i.outdoor_c > t
     if cheap and not i.night:
-        if spare and i.export_price < 0:
+        if i.curtailed:
+            source = "curtailed solar"
+        elif spare and i.export_price < 0:
             source = f"negative feed-in ({_fmt(round(i.export_price * 100, 1))} c/kWh)"
         elif spare:
             source = f"spare solar ({_fmt(round(exporting_kw, 1))} kW export)"

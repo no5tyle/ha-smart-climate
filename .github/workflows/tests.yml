@@ -26,4 +26,4 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install pytest-homeassistant-custom-component pytest-freezer
-      - run: pytest -v -p no:cacheprovider tests_ha
+      - run: pytest -v -p no:cacheprovider tests_ha tests_recorder

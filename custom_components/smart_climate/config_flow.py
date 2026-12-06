@@ -10,10 +10,13 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 
 from .const import (
+    CONF_AC_ENERGY,
+    CONF_AC_POWER,
     CONF_BATTERY,
     CONF_BATTERY_INVERT,
     CONF_BATTERY_POWER,
     CONF_CLIMATE,
+    CONF_CURTAILMENT,
     CONF_EXPORT_FORECAST,
     CONF_EXPORT_PRICE,
     CONF_GRID_INVERT,
@@ -27,6 +30,8 @@ from .const import (
     CONF_OUTDOOR_TEMP,
     CONF_PRICE_FORECAST,
     CONF_PRICE_SPIKE,
+    CONF_SOLAR_FORECAST,
+    CONF_SOLAR_POTENTIAL,
     CONF_SOLAR_POWER,
     CONF_WEATHER,
     CONF_WINDOW_DELAY_SECONDS,
@@ -71,6 +76,11 @@ def _schema(hass: HomeAssistant, values: dict[str, Any]) -> vol.Schema:
             opt(CONF_SOLAR_POWER): SENSOR,
             opt(CONF_BATTERY): SENSOR,
             opt(CONF_BATTERY_POWER): SENSOR,
+            opt(CONF_CURTAILMENT): selector.EntitySelector(),
+            opt(CONF_AC_POWER): SENSOR,
+            opt(CONF_AC_ENERGY): SENSOR,
+            opt(CONF_SOLAR_POTENTIAL): SENSOR,
+            opt(CONF_SOLAR_FORECAST): SENSOR,
             vol.Optional(
                 CONF_BATTERY_INVERT, default=values.get(CONF_BATTERY_INVERT, False)
             ): selector.BooleanSelector(),

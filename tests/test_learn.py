@@ -1,0 +1,107 @@
+"""Tests for the house model."""
+
+import math
+import random
+
+from learn import STEP_S, HouseModel, fit, predict, resample, typical_draw, warmup_samples
+
+HOUR = 3600
+
+
+def synthetic_day(loss=0.15, sun=0.25, offset=0.1, days=3, noise=0.0, ac_hours=(), seed=1):
+    """A house that obeys the model, with a sine outdoor day and a sun bump."""
+    rnd = random.Random(seed)
+    n = int(days * 24 * HOUR / STEP_S)
+    inside, outside, solar, ac_off = [], [], [], []
+    t_in = 22.0
+    for k in range(n):
+        hour = (k * STEP_S / HOUR) % 24
+        t_out = 22 + 10 * math.sin((hour - 9) / 24 * 2 * math.pi)
+        s = max(0.0, 9 * math.sin((hour - 6) / 12 * math.pi)) if 6 <= hour <= 18 else 0.0
+        running = any(a <= hour < b for a, b in ac_hours)
+        inside.append(round(t_in + rnd.gauss(0, noise), 2))
+        outside.append(t_out)
+        solar.append(s)
+        ac_off.append(not running)
+        rate = loss * (t_out - t_in) + sun * s + offset
+        if running:
+            rate -= 3.0
+        t_in += rate * STEP_S / HOUR
+    return inside, outside, solar, ac_off
+
+
+def test_recovers_known_coefficients():
+    inside, outside, solar, ac_off = synthetic_day()
+    model = fit(warmup_samples(inside, outside, solar, ac_off), days=3)
+    assert model is not None and model.reliable
+    assert abs(model.loss_per_h - 0.15) < 0.02
+    assert abs(model.sun_per_h - 0.25) < 0.03
+    assert abs(model.offset_per_h - 0.1) < 0.1
+    assert model.r2 > 0.95
+
+
+def test_noisy_data_still_fits():
+    inside, outside, solar, ac_off = synthetic_day(noise=0.05, days=7)
+    model = fit(warmup_samples(inside, outside, solar, ac_off))
+    assert model.reliable
+    assert abs(model.loss_per_h - 0.15) < 0.05
+
+
+def test_ac_runs_and_the_settling_time_are_excluded():
+    inside, outside, solar, ac_off = synthetic_day(ac_hours=[(12, 16)])
+    samples = warmup_samples(inside, outside, solar, ac_off)
+    model = fit(samples)
+    assert abs(model.loss_per_h - 0.15) < 0.02  # the AC's −3 °C/h didn't leak in
+    every = warmup_samples(inside, outside, solar, [True] * len(ac_off))
+    assert len(samples) < len(every)
+
+
+def test_open_windows_are_excluded():
+    inside, outside, solar, ac_off = synthetic_day(days=1)
+    windows = [i % 8 == 0 for i in range(len(inside))]
+    assert len(warmup_samples(inside, outside, solar, ac_off, windows)) < len(
+        warmup_samples(inside, outside, solar, ac_off)
+    )
+
+
+def test_too_little_data():
+    inside, outside, solar, ac_off = synthetic_day(days=0.2)
+    assert fit(warmup_samples(inside, outside, solar, ac_off)) is None
+
+
+def test_no_sun_data_fits_loss_and_offset():
+    inside, outside, _, ac_off = synthetic_day(sun=0.0)
+    model = fit(warmup_samples(inside, outside, [None] * len(inside), ac_off))
+    assert model.sun_per_h == 0.0
+    assert abs(model.loss_per_h - 0.15) < 0.02
+
+
+def test_resample_forward_fills():
+    points = [(100.0, 1), (1000.0, 2), (2000.0, 3)]
+    assert resample(points, 0, 2700, 900) == [None, 1, 2, 3]
+
+
+def test_typical_draw():
+    power = [0.1, 3.8, 3.9, 4.0, 2.0, 3.7, 3.9, 3.8, 3.9, None, 4.1]
+    cooling = [True] * len(power)
+    assert typical_draw(power, cooling) == 3.9
+    assert typical_draw(power[:4], cooling[:4]) is None
+
+
+MODEL = HouseModel(loss_per_h=0.15, sun_per_h=0.2, offset_per_h=0.0, samples=100, r2=0.8, rmse=0.2, days=14)
+
+
+def test_predict_drift_and_limits():
+    hot = predict(MODEL, 21.0, 0, 4 * HOUR, lambda t: 35.0, lambda t: 5.0)
+    assert hot[-1][1] > 26  # 0.15×14 + 1.0 ≈ 3 °C/h at first
+    held = predict(MODEL, 21.0, 0, 4 * HOUR, lambda t: 35.0, lambda t: 5.0, limit_at=lambda t: (None, 24.0))
+    assert max(v for _, v in held) <= 24.0
+    cooled = predict(MODEL, 25.0, 0, 3 * HOUR, lambda t: 35.0, lambda t: 5.0, limit_at=lambda t: (19.0, None))
+    assert cooled[-1][1] < 22  # pulled down despite the heat
+
+
+def test_model_round_trip():
+    data = MODEL.as_dict()
+    assert data["reliable"] is True
+    assert HouseModel.from_dict(data) == MODEL
+    assert HouseModel.from_dict({"loss_per_h": 1}) is None

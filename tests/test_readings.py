@@ -107,3 +107,21 @@ def test_trend_per_hour():
     assert trend_per_hour(rising[:2], now, 15) is None  # too few
     assert trend_per_hour([(now - 120, 24.0), (now - 60, 24.0), (now, 24.1)], now, 15) is None  # too short
     assert trend_per_hour([(now - 3000, 30.0), *rising], now, 15) == 1.2  # old samples ignored
+
+
+@pytest.mark.parametrize(
+    ("state", "attrs", "expected"),
+    [
+        ("Active", {"control_state": "curtailed"}, True),
+        ("Active", {}, True),
+        ("Pending", {}, False),
+        ("Normal", {"control_state": "normal"}, False),
+        ("on", None, True),
+        ("off", None, False),
+        ("unavailable", None, False),
+    ],
+)
+def test_is_curtailed(state, attrs, expected):
+    from readings import is_curtailed
+
+    assert is_curtailed(state, attrs) is expected
