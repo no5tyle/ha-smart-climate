@@ -10,6 +10,7 @@
           "import_price_entity": "Import price",
           "export_price_entity": "Export price",
           "price_forecast_entity": "Price forecast",
+          "export_forecast_entity": "Feed-in price forecast",
           "price_spike_entity": "Price spike",
           "grid_power_entity": "Grid power",
           "grid_power_invert": "Grid power is negative when importing",
@@ -32,6 +33,7 @@
           "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
           "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
           "price_forecast_entity": "Optional sensor with a 'forecasts' list, e.g. Amber's General Forecast. Used to pre-cool before expensive periods.",
+          "export_forecast_entity": "Optional, e.g. Amber's Feed In Forecast. Shows when exporting will cost money (free cooling) in the plan.",
           "price_spike_entity": "Optional binary sensor that is on during a price spike.",
           "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
           "solar_power_entity": "W or kW.",
@@ -62,6 +64,7 @@
           "import_price_entity": "Import price",
           "export_price_entity": "Export price",
           "price_forecast_entity": "Price forecast",
+          "export_forecast_entity": "Feed-in price forecast",
           "price_spike_entity": "Price spike",
           "grid_power_entity": "Grid power",
           "grid_power_invert": "Grid power is negative when importing",
@@ -84,6 +87,7 @@
           "import_price_entity": "Price to buy power, e.g. Amber's General Price. $/kWh or c/kWh.",
           "export_price_entity": "Price paid for exported power (feed-in). Negative means exporting costs money.",
           "price_forecast_entity": "Optional sensor with a 'forecasts' list, e.g. Amber's General Forecast. Used to pre-cool before expensive periods.",
+          "export_forecast_entity": "Optional, e.g. Amber's Feed In Forecast. Shows when exporting will cost money (free cooling) in the plan.",
           "price_spike_entity": "Optional binary sensor that is on during a price spike.",
           "grid_power_entity": "W or kW. Positive should mean importing; tick 'Grid power is negative when importing' if yours is the other way round.",
           "solar_power_entity": "W or kW.",
@@ -140,6 +144,18 @@
       },
       "paused_until": {
         "name": "Paused until"
+      },
+      "plan": {
+        "name": "Plan",
+        "state": {
+          "blast": "Blast",
+          "pre_cool": "Pre-cool",
+          "hold": "Hold target",
+          "coast": "Coast",
+          "spike": "Price spike",
+          "open_up": "Open up",
+          "evening": "Evening off"
+        }
       }
     },
     "button": {

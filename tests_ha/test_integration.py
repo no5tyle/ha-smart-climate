@@ -264,3 +264,49 @@ async def test_pre_cools_from_price_forecast(hass: HomeAssistant, services, fore
     assert hass.states.get(REASON).state.startswith("Pre-cooling on cheap power (2 c/kWh) before 1118 c/kWh at 14:30")
     assert services["set_temperature"][-1].data["temperature"] == 21.0
     assert "Pre-cooling" in services["notify"][-1].data["message"]
+
+
+async def test_plan_sensor_projects_the_forecast(hass: HomeAssistant, services, forecast_high):
+    """Cheap midday, a spike mid-afternoon, then the evening off time."""
+    from custom_components.smart_climate.const import CONF_EXPORT_FORECAST, CONF_PRICE_FORECAST
+
+    forecast_high["value"] = 33
+    set_ac(hass, temp=23)
+    set_house(hass, price=0.25)
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)  # 11:30 local
+    prices = [0.05, 0.05, 0.30, 0.30, 0.40, 0.40, 9.0, 9.0] + [0.30] * 20
+    hass.states.async_set(
+        "sensor.price_forecast",
+        "0.25",
+        {
+            "forecasts": [
+                {
+                    "per_kwh": p,
+                    "start_time": (start + timedelta(minutes=30 * i)).isoformat(),
+                    "end_time": (start + timedelta(minutes=30 * (i + 1))).isoformat(),
+                    "spike_status": "spike" if p > 1 else "none",
+                }
+                for i, p in enumerate(prices)
+            ]
+        },
+    )
+    hass.states.async_set("sensor.feed_in_forecast", "0.05", {"forecasts": []})
+    entry = await setup_entry(hass)
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            **entry.options,
+            CONF_PRICE_FORECAST: "sensor.price_forecast",
+            CONF_EXPORT_FORECAST: "sensor.feed_in_forecast",
+        },
+    )
+    await hass.async_block_till_done()
+    await hass.config_entries.async_entries("smart_climate")[0].runtime_data.async_evaluate()
+    await hass.async_block_till_done()
+    state = hass.states.get("sensor.smart_climate_ac_plan")
+    assert state.state == "pre_cool"
+    kinds = [w["kind"] for w in state.attributes["windows"]]
+    assert kinds == ["pre_cool", "hold", "coast", "spike", "hold", "evening"]
+    assert state.attributes["windows"][-1]["start"].startswith("2026-12-06T07:30:00")  # 18:00 local
+    assert len(state.attributes["slots"]) == 27  # the 11:30 period ended at noon
+    assert state.attributes["next"]["kind"] == "hold"

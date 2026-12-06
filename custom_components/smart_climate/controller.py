@@ -9,7 +9,7 @@ from datetime import datetime, time, timedelta
 from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, SUN_EVENT_SUNRISE
+from homeassistant.const import ATTR_UNIT_OF_MEASUREMENT, SUN_EVENT_SUNRISE, SUN_EVENT_SUNSET
 from homeassistant.core import CALLBACK_TYPE, Context, Event, EventStateChangedData, HomeAssistant, State, callback
 from homeassistant.helpers.event import (
     async_call_later,
@@ -27,6 +27,7 @@ from .const import (
     CONF_BATTERY_INVERT,
     CONF_BATTERY_POWER,
     CONF_CLIMATE,
+    CONF_EXPORT_FORECAST,
     CONF_EXPORT_PRICE,
     CONF_GRID_INVERT,
     CONF_GRID_POWER,
@@ -54,6 +55,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .engine import Action, Decision, HvacMode, Inputs, Rule, Settings, decide
+from .plan import build_slots, plan
 from .readings import (
     forecast_high_for_today,
     is_on,
@@ -96,6 +98,11 @@ class SmartClimateController:
         self._forecast_high: float | None = None
         self._forecast_date: str | None = None
         self._forecast_fetched: datetime | None = None
+        self._hourly: list[tuple[datetime, float]] = []
+        self._hourly_fetched: datetime | None = None
+        self.plan_rows: list[dict] = []
+        self.plan_windows: list[dict] = []
+        self.plan_generated: datetime | None = None
 
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -279,15 +286,24 @@ class SmartClimateController:
         self._notify_listeners()
         await self._async_notify("Smart Climate", f"It's {self.off_time:%H:%M}: switched the AC off for the evening.")
 
-    def after_off_time(self) -> bool:
-        """Between the evening off time and sunrise."""
+    def after_off_time(self, when: datetime | None = None) -> bool:
+        """Between the evening off time and sunrise (now, or at `when`)."""
         if not self.evening_off:
             return False
-        now = dt_util.now()
-        if now.time() >= self.off_time:
+        local = dt_util.as_local(when) if when else dt_util.now()
+        if local.time() >= self.off_time:
             return True
-        sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, now.date())
-        return sunrise is not None and dt_util.utcnow() < sunrise
+        sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, local.date())
+        return sunrise is not None and local < sunrise
+
+    def is_daylight(self, when: datetime) -> bool:
+        """Between sunrise and sunset, so solar may be spare."""
+        day = dt_util.as_local(when).date()
+        sunrise = get_astral_event_date(self.hass, SUN_EVENT_SUNRISE, day)
+        sunset = get_astral_event_date(self.hass, SUN_EVENT_SUNSET, day)
+        if sunrise is None or sunset is None:
+            return True
+        return sunrise + timedelta(minutes=30) <= when <= sunset - timedelta(minutes=30)
 
     async def async_resume(self) -> None:
         """End a manual-override pause now."""
@@ -339,6 +355,83 @@ class SmartClimateController:
         self._forecast_date = today
         self._forecast_fetched = dt_util.utcnow()
         return self._forecast_high
+
+    async def _async_hourly(self) -> list[tuple[datetime, float]]:
+        """Hourly outdoor temperature forecast, refreshed every half hour."""
+        weather = self.options.get(CONF_WEATHER)
+        if not weather:
+            return []
+        if self._hourly_fetched and dt_util.utcnow() - self._hourly_fetched < timedelta(
+            minutes=FORECAST_REFRESH_MINUTES
+        ):
+            return self._hourly
+        try:
+            response = await self.hass.services.async_call(
+                "weather",
+                "get_forecasts",
+                {"entity_id": weather, "type": "hourly"},
+                blocking=True,
+                return_response=True,
+            )
+        except Exception as err:  # noqa: BLE001 - the plan is optional
+            _LOGGER.debug("Hourly forecast unavailable from %s: %s", weather, err)
+            return self._hourly
+        hourly = []
+        for entry in ((response or {}).get(weather) or {}).get("forecast") or []:
+            when = dt_util.parse_datetime(str(entry.get("datetime", "")))
+            temp = to_float(entry.get("temperature"))
+            if when and temp is not None:
+                hourly.append((when, temp))
+        self._hourly = sorted(hourly)
+        self._hourly_fetched = dt_util.utcnow()
+        return self._hourly
+
+    def _outdoor_at(self, when: datetime) -> float | None:
+        """The hourly forecast temperature for the hour containing `when`."""
+        best = None
+        for start, temp in self._hourly:
+            if start <= when:
+                best = temp
+            else:
+                break
+        if best is None and self.last_inputs:
+            return self.last_inputs.outdoor_c
+        return best
+
+    def _forecast_high_for(self, when: datetime) -> float | None:
+        day = dt_util.as_local(when).date()
+        temps = [t for start, t in self._hourly if dt_util.as_local(start).date() == day]
+        if day == dt_util.now().date() and self._forecast_high is not None:
+            temps.append(self._forecast_high)
+        return max(temps) if temps else None
+
+    async def async_build_plan(self, inputs: Inputs) -> None:
+        """Project the next day from the price and weather forecasts."""
+        o = self.options
+        imports = self._state(o.get(CONF_PRICE_FORECAST))
+        if imports is None:
+            self.plan_rows, self.plan_windows = [], []
+            return
+        exports = self._state(o.get(CONF_EXPORT_FORECAST))
+        await self._async_hourly()
+        slots = build_slots(
+            imports.attributes.get("forecasts") or [],
+            (exports.attributes.get("forecasts") or []) if exports else [],
+            dt_util.utcnow(),
+            outdoor_at=self._outdoor_at,
+            is_daylight=self.is_daylight,
+            is_evening=self.after_off_time,
+        )
+        rows, windows = plan(
+            slots,
+            inputs,
+            self.settings,
+            forecast_high_for=self._forecast_high_for,
+            fmt_time=lambda t: f"{dt_util.as_local(t):%H:%M}",
+        )
+        self.plan_rows = rows
+        self.plan_windows = [w.as_dict() for w in windows]
+        self.plan_generated = dt_util.utcnow()
 
     async def async_gather_inputs(self) -> Inputs:
         """Read every configured entity into an engine snapshot."""
@@ -417,6 +510,10 @@ class SmartClimateController:
         decision = decide(inputs, self.settings)
         self.last_inputs, self.last_decision = inputs, decision
         self.last_evaluated = dt_util.utcnow()
+        try:
+            await self.async_build_plan(inputs)
+        except Exception:  # noqa: BLE001 - the plan is for display; never let it stop control
+            _LOGGER.exception("Could not build the Smart Climate plan")
 
         if self.enabled and not self.on_hold:
             await self._async_apply(decision, inputs)
@@ -640,6 +737,14 @@ class SmartClimateController:
             if d
             else None,
             "last_command": asdict(self.tracker.last) if self.tracker.last else None,
+            "entities": {
+                "climate": self.climate_id,
+                "indoor": self.options.get(CONF_INDOOR_TEMP),
+                "outdoor": self.options.get(CONF_OUTDOOR_TEMP),
+                "weather": self.options.get(CONF_WEATHER),
+                "import_price": self.options.get(CONF_IMPORT_PRICE),
+                "export_price": self.options.get(CONF_EXPORT_PRICE),
+            },
         }
 
 

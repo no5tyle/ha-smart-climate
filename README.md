@@ -115,3 +115,20 @@ An open licence may be chosen later.
 
 - Per-room control with zone temperature sensors and dampers.
 - Learning how fast the house heats and cools to time pre-cooling.
+
+## The Smart Climate card
+
+Smart Climate works out a plan for the next day from the price and weather forecasts
+(the **Plan** sensor) by running the same rules over each forecast period, assuming the
+house is warm. The card ships with the integration and loads on every dashboard:
+
+```yaml
+type: custom:smart-climate-card
+entity: sensor.smart_climate_<name>_plan
+hours_back: 12
+```
+
+It shows status chips, why it's doing what it's doing (the factors that are on), a
+timeline with the plan strip (past rules and planned windows), when the AC ran,
+inside/outside temperatures against the comfort range and target, and import/feed-in
+prices against the cheap, peak and spike thresholds; and the planned windows.

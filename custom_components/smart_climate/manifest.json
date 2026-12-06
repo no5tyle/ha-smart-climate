@@ -3,7 +3,9 @@
   "name": "Smart Climate",
   "after_dependencies": [
     "weather",
-    "notify"
+    "notify",
+    "frontend",
+    "http"
   ],
   "codeowners": [
     "@no5tyle"
@@ -15,5 +17,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/no5tyle/ha-smart-climate/issues",
   "requirements": [],
-  "version": "0.4.0"
+  "version": "0.5.0"
 }
