@@ -39,7 +39,7 @@ middle of the comfort range.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 
@@ -110,6 +110,8 @@ class Settings:
     coast_battery_kw: float = 0.3  # battery discharge above this means coasting
     lookahead_h: float = 3.0  # how far ahead to look for expensive prices (read by the HA layer)
     cooler_outside_c: float = 3.0  # outside this much cooler than inside: open up instead
+    runaway_over_c: float = 1.5  # this far from the setpoint and not improving: running away
+    runaway_minutes: float = 15.0  # ...after the AC has been running this long
 
 
 @dataclass(frozen=True)
@@ -133,6 +135,9 @@ class Inputs:
     after_off_time: bool = False  # between the evening off time and sunrise
     price_ahead_max: float | None = None  # highest forecast import price in the lookahead window
     price_ahead_at: str | None = None  # when that price starts, e.g. "18:30"
+    fan_mode: str | None = None  # the AC's fan speed now
+    trend_c_per_h: float | None = None  # indoor temperature trend over the runaway window
+    run_minutes: float | None = None  # how long Smart Climate's current run has been going
 
 
 @dataclass(frozen=True)
@@ -153,10 +158,55 @@ def _fmt(value: float) -> str:
     return f"{value:g}"
 
 
+FAN_AUTO, FAN_MEDIUM, FAN_HIGH, FAN_BOOST = "auto", "medium", "high", "focus"
+STORE_COOL_RULES = {"paid_to_import", "pre_cool", "spare_solar"}
+
+
 def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
-    """Return the decision for one snapshot of inputs."""
+    """Return the decision for one snapshot of inputs, with the fan speed chosen."""
     s = settings or Settings()
-    i = inputs
+    d = _decide(inputs, s)
+    if d.action != Action.RUN or d.mode not in (HvacMode.COOL, HvacMode.HEAT, HvacMode.HEAT_COOL):
+        return d
+    fan, why = choose_fan(inputs, s, d)
+    return replace(d, fan=fan, details={**d.details, "fan_reason": why})
+
+
+def choose_fan(i: Inputs, s: Settings, d: Decision) -> tuple[str, str]:
+    """Fan speed for a run: as hard as the house needs, quieter at night and when coasting.
+
+    Running away (well off the setpoint and not improving after the AC has had time)
+    gets the boost fan, whatever else applies; it eases off once the house is clearly
+    coming back.
+    """
+    t = i.indoor_c
+    gap = (t - d.setpoint_c) if d.mode != HvacMode.HEAT else (d.setpoint_c - t)
+    improving = i.trend_c_per_h is not None and (
+        i.trend_c_per_h <= -0.2 if d.mode != HvacMode.HEAT else i.trend_c_per_h >= 0.2
+    )
+    settled_in = i.run_minutes is not None and i.run_minutes >= s.runaway_minutes
+    if i.fan_mode == FAN_BOOST and i.owns_ac:
+        clearly_back = gap <= s.runaway_over_c - 0.5 or (
+            i.trend_c_per_h is not None
+            and (i.trend_c_per_h <= -0.5 if d.mode != HvacMode.HEAT else i.trend_c_per_h >= 0.5)
+        )
+        if not clearly_back:
+            return FAN_BOOST, f"Running away: {gap:.1f} °C off the setpoint, boost until it's clearly coming back"
+    elif i.owns_ac and settled_in and gap > s.runaway_over_c and not improving:
+        return FAN_BOOST, f"Running away: {gap:.1f} °C off the setpoint and not improving"
+
+    quiet = i.night or bool(d.details.get("coasting"))
+    if d.rule.value in STORE_COOL_RULES:
+        return FAN_HIGH, "Storing cool on cheap power"
+    if gap <= 0.5:
+        return FAN_AUTO, "At the setpoint"
+    if quiet:
+        return FAN_MEDIUM, "Night: medium at most" if i.night else "Coasting: medium at most"
+    return FAN_MEDIUM, f"Closing in: {gap:.1f} °C to go"
+
+
+def _decide(i: Inputs, s: Settings) -> Decision:
+    """The rules, in priority order (see the module docstring)."""
 
     low = s.night_min_c if i.night else s.day_min_c
     high = s.night_max_c if i.night else s.day_max_c

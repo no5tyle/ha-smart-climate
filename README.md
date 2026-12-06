@@ -32,6 +32,12 @@ rule that applies wins:
 | 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 12 | Comfortable | Switch off what Smart Climate started |
 
+**Fan speed.** Runs use auto at the setpoint, medium while closing in, and high when
+storing cool on cheap power. Night and coasting cap the fan at medium. If the house is
+running away (1.5 °C or more off the setpoint and not improving after the AC has run for
+15 minutes) the fan goes to boost (`focus`, or high on units without it) until the house
+is clearly coming back. Both numbers are adjustable.
+
 The idea: store cool in the house while power is cheap, then coast through the
 evening on the cool house instead of the battery. At peak price with a low battery
 the range also widens by 1 °C each way.

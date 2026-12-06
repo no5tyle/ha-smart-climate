@@ -485,3 +485,60 @@ def test_our_pre_cool_holds_the_target_once_cooler_outside():
 def test_cooler_outside_does_not_block_heating_on_a_cold_day():
     d = heat(outdoor_c=10, indoor_c=17, forecast_high_c=12)
     assert d.mode == HvacMode.HEAT
+
+
+# --- Fan speed ----------------------------------------------------------------------------
+
+COOLING_RUN = dict(owns_ac=True, hvac_mode=HvacMode.COOL)
+
+
+def test_fan_auto_at_the_setpoint():
+    d = run(indoor_c=24.2, fan_mode="medium")
+    assert (d.setpoint_c, d.fan) == (23.0, "medium")  # 1.2 to go
+    d = run(**COOLING_RUN, indoor_c=23.4, run_minutes=40, trend_c_per_h=-0.3)
+    assert d.fan == "auto"
+
+
+def test_fan_high_when_storing_cool():
+    d = run(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=24)
+    assert d.fan == "high"
+
+
+def test_runaway_boosts_after_the_ac_has_had_time():
+    hot = dict(**COOLING_RUN, indoor_c=25.0, trend_c_per_h=0.4)
+    assert run(**hot, run_minutes=5).fan == "medium"  # just started: give it time
+    d = run(**hot, run_minutes=20)
+    assert d.fan == "focus"
+    assert d.details["fan_reason"].startswith("Running away: 2.0 °C")
+
+
+def test_no_runaway_while_improving():
+    d = run(**COOLING_RUN, indoor_c=25.0, trend_c_per_h=-0.8, run_minutes=30)
+    assert d.fan == "medium"
+
+
+def test_no_runaway_on_your_run():
+    d = run(hvac_mode=HvacMode.COOL, indoor_c=25.5, trend_c_per_h=0.5, run_minutes=30)
+    assert d.fan != "focus"
+
+
+def test_boost_holds_until_clearly_coming_back():
+    boosted = dict(**COOLING_RUN, fan_mode="focus", run_minutes=40)
+    assert run(**boosted, indoor_c=24.3, trend_c_per_h=-0.3).fan == "focus"  # 1.3 over, slowly falling
+    assert run(**boosted, indoor_c=24.3, trend_c_per_h=-0.6).fan == "medium"  # clearly falling
+    assert run(**boosted, indoor_c=23.9, trend_c_per_h=0.0).fan == "medium"  # within 1 °C
+
+
+def test_night_and_coasting_cap_at_medium_but_runaway_still_boosts():
+    night = dict(night=True, hvac_mode=HvacMode.COOL, owns_ac=True)
+    assert run(**night, indoor_c=23.5, trend_c_per_h=-0.5, run_minutes=30).fan == "medium"
+    assert run(**night, indoor_c=24, trend_c_per_h=0.3, run_minutes=30).fan == "focus"
+    coasting = dict(battery_kw=2.0, **COOLING_RUN, run_minutes=30)
+    assert run(**coasting, indoor_c=25.4, trend_c_per_h=-0.4).fan == "medium"
+
+
+def test_pre_cool_running_away_boosts():
+    d = run(**NEGATIVE_FEED_IN, outdoor_c=34, indoor_c=22, **COOLING_RUN, trend_c_per_h=0.2, run_minutes=30)
+    assert (d.rule, d.setpoint_c, d.fan) == (Rule.SPARE_SOLAR, 21.0, "high")  # 1 °C over: not running away
+    d = run(**NEGATIVE_FEED_IN, outdoor_c=34, indoor_c=23, **COOLING_RUN, trend_c_per_h=0.2, run_minutes=30)
+    assert d.fan == "focus"

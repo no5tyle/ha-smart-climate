@@ -64,10 +64,14 @@ from .readings import (
     price_per_kwh,
     temperature_c,
     to_float,
+    trend_per_hour,
 )
 from .tracker import AcState, CommandTracker
 
 _LOGGER = logging.getLogger(__name__)
+
+# Fan speeds the engine asks for, and what to use on units without them.
+FAN_FALLBACKS = {"focus": ["focus", "high"], "high": ["high"], "medium": ["medium", "auto"], "auto": ["auto"]}
 
 HEATING_COOLING = {"cool", "heat", "heat_cool", "dry"}
 
@@ -103,6 +107,8 @@ class SmartClimateController:
         self.plan_rows: list[dict] = []
         self.plan_windows: list[dict] = []
         self.plan_generated: datetime | None = None
+        self._indoor_samples: list[tuple[float, float]] = []
+        self.run_started: datetime | None = None
 
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.{entry.entry_id}")
         self._unsubs: list[CALLBACK_TYPE] = []
@@ -478,7 +484,20 @@ class SmartClimateController:
             else (None, None)
         )
 
+        now_ts = dt_util.utcnow().timestamp()
+        if indoor is not None:
+            self._indoor_samples = [(t, v) for t, v in self._indoor_samples if now_ts - t <= 3600]
+            self._indoor_samples.append((now_ts, indoor))
+        if not self.owns_ac or mode in (None, HvacMode.OFF, HvacMode.FAN_ONLY):
+            self.run_started = None
+        elif self.run_started is None:
+            self.run_started = dt_util.utcnow()  # e.g. after a restart: count from now
+        run_minutes = (dt_util.utcnow() - self.run_started).total_seconds() / 60 if self.run_started else None
+
         return Inputs(
+            fan_mode=climate.attributes.get("fan_mode") if climate else None,
+            trend_c_per_h=trend_per_hour(self._indoor_samples, now_ts, self.settings.runaway_minutes),
+            run_minutes=run_minutes,
             indoor_c=indoor,
             hvac_mode=mode,
             import_price=import_price if import_price is not None else defaults.import_price,
@@ -537,7 +556,7 @@ class SmartClimateController:
             setpoint = climate.attributes.get("temperature")
             fan = climate.attributes.get("fan_mode")
             fan_modes = climate.attributes.get("fan_modes") or []
-            want_fan = d.fan if d.fan in fan_modes else None
+            want_fan = next((f for f in FAN_FALLBACKS.get(d.fan, [d.fan]) if f in fan_modes), None)
             needs_mode = climate.state != d.mode
             needs_temp = d.setpoint_c is not None and (
                 to_float(setpoint) is None or abs(float(setpoint) - d.setpoint_c) >= 0.25
@@ -546,6 +565,8 @@ class SmartClimateController:
             if needs_mode or needs_temp or needs_fan:
                 self.tracker.record(d.mode, d.setpoint_c, want_fan or fan, now)
             if needs_mode:
+                if climate.state in ("off", "fan_only"):
+                    self.run_started = dt_util.utcnow()
                 await self._call("climate", "set_hvac_mode", {"hvac_mode": d.mode})
             if needs_mode or needs_temp:
                 await self._call("climate", "set_temperature", {"temperature": d.setpoint_c})

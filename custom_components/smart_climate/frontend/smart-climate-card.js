@@ -287,6 +287,7 @@ class SmartClimateCard extends HTMLElement {
       ['Target', target != null ? `${target} °C` : '–'],
       ['Range', `${range[0]}–${range[1]} °C`],
       ['AC', i.hvac_mode ? `${i.hvac_mode}${snap.owns_ac ? ' (ours)' : ''}` : '–'],
+      ['Fan', i.fan_mode ? `${i.fan_mode}${d.fan && d.fan !== i.fan_mode && d.action === 'run' ? ` → ${d.fan}` : ''}` : '–'],
       ['Evening off', snap.evening_off ? snap.off_time : 'Off'],
     ];
     return chips.map(([k, v]) => `<span class="chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join('');
@@ -306,9 +307,10 @@ class SmartClimateCard extends HTMLElement {
       ['Cooler outside', i.outdoor_c != null && i.indoor_c != null && i.outdoor_c <= i.indoor_c - (s.cooler_outside_c ?? 3), `${s.cooler_outside_c}° cooler outside than in`],
       ['Evening', i.after_off_time, 'Between the evening off time and sunrise'],
       ['Night', i.night, 'Night mode on'],
+      ['Running away', d.fan === 'focus', `${s.runaway_over_c}° off the setpoint and not improving after ${s.runaway_minutes} min: boost fan`],
     ];
     const readings = [
-      ['Inside', i.indoor_c != null ? `${i.indoor_c} °C` : '–'],
+      ['Inside', i.indoor_c != null ? `${i.indoor_c} °C${i.trend_c_per_h != null ? ` (${i.trend_c_per_h > 0 ? '+' : ''}${i.trend_c_per_h} °C/h)` : ''}` : '–'],
       ['Outside', i.outdoor_c != null ? `${i.outdoor_c} °C` : '–'],
       ['Import', cents(i.import_price)],
       ['Feed-in', cents(i.export_price)],
@@ -318,6 +320,7 @@ class SmartClimateCard extends HTMLElement {
     return `
       <div class="why">
         <div class="why-reason">${esc(reason)}</div>
+        ${d.fan_reason ? `<div class="muted small fan">Fan: ${esc(d.fan)}, ${esc(d.fan_reason.charAt(0).toLowerCase() + d.fan_reason.slice(1))}</div>` : ''}
         <div class="factors">${factors
           .map(([label, on, help]) => `<span class="factor ${on ? 'on' : ''}" title="${esc(help)}"><span class="tick">${on ? '✓' : '✗'}</span>${esc(label)}</span>`)
           .join('')}</div>
@@ -683,6 +686,7 @@ class SmartClimateCard extends HTMLElement {
         background: var(--secondary-background-color); color: var(--primary-text-color); }
       .why { border: 1px solid var(--divider-color); border-radius: 10px; padding: 12px; }
       .why-reason { font-size: 16px; font-weight: 600; color: var(--primary-text-color); margin-bottom: 8px; }
+      .fan { margin: -4px 0 8px; }
       .factors { display: flex; flex-wrap: wrap; gap: 6px; }
       .factor { font-size: 12px; padding: 3px 8px; border-radius: 6px; color: var(--secondary-text-color);
         border: 1px dashed var(--divider-color); cursor: help; }

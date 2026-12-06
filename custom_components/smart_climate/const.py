@@ -51,6 +51,8 @@ NUMBER_SETTINGS: dict[str, tuple[float, float, float, str, str]] = {
     "cheap_price": (-1, 1, 0.01, "$/kWh", "mdi:cash-check"),
     "lookahead_h": (0.5, 12, 0.5, "h", "mdi:clock-fast"),
     "cooler_outside_c": (1, 10, 0.5, "°C", "mdi:window-open-variant"),
+    "runaway_over_c": (0.5, 5, 0.5, "°C", "mdi:thermometer-alert"),
+    "runaway_minutes": (5, 60, 5, "min", "mdi:timer-sand"),
 }
 
 DEFAULT_OFF_TIME = "18:00"

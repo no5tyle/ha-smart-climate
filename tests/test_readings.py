@@ -96,3 +96,14 @@ def test_price_ahead_ignores_the_past_and_empty_lists():
     assert price_ahead(AMBER, datetime(2026, 12, 6, 10, tzinfo=UTC), 3) == (None, None)
     assert price_ahead([], NOW, 3) == (None, None)
     assert price_ahead([{"price": 0.4, "start": "2026-12-06T07:00:00+00:00"}], NOW, 3)[0] == 0.4
+
+
+def test_trend_per_hour():
+    from readings import trend_per_hour
+
+    now = 10_000.0
+    rising = [(now - 900, 24.0), (now - 600, 24.1), (now - 300, 24.2), (now, 24.3)]
+    assert trend_per_hour(rising, now, 15) == 1.2
+    assert trend_per_hour(rising[:2], now, 15) is None  # too few
+    assert trend_per_hour([(now - 120, 24.0), (now - 60, 24.0), (now, 24.1)], now, 15) is None  # too short
+    assert trend_per_hour([(now - 3000, 30.0), *rising], now, 15) == 1.2  # old samples ignored

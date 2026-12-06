@@ -202,6 +202,12 @@
       },
       "night_target_c": {
         "name": "Night target"
+      },
+      "runaway_over_c": {
+        "name": "Running away above setpoint by"
+      },
+      "runaway_minutes": {
+        "name": "Running away after"
       }
     },
     "time": {

@@ -106,3 +106,21 @@ def price_ahead(forecasts: list[dict], now: datetime, hours: float) -> tuple[flo
         if best is None or price > best:
             best, best_at = price, start
     return best, best_at
+
+
+def trend_per_hour(samples: list[tuple[float, float]], now: float, window_minutes: float) -> float | None:
+    """Least-squares slope of (unix seconds, °C) samples in the window, in °C per hour.
+
+    None until there are three samples covering at least two-thirds of the window.
+    """
+    recent = [(t, v) for t, v in samples if now - t <= window_minutes * 60]
+    if len(recent) < 3 or recent[-1][0] - recent[0][0] < window_minutes * 40:
+        return None
+    n = len(recent)
+    mean_t = sum(t for t, _ in recent) / n
+    mean_v = sum(v for _, v in recent) / n
+    var = sum((t - mean_t) ** 2 for t, _ in recent)
+    if var == 0:
+        return None
+    slope = sum((t - mean_t) * (v - mean_v) for t, v in recent) / var
+    return round(slope * 3600, 2)
