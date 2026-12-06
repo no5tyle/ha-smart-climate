@@ -584,7 +584,9 @@ class SmartClimateCard extends HTMLElement {
 
     // --- time axis and now line
     const axisY = y0Price + H.price;
-    const stepH = (t1 - t0) / 3600000 > 30 ? 6 : 3;
+    // Hour labels at least ~48 px apart.
+    const hoursSpan = (t1 - t0) / 3600000;
+    const stepH = [1, 2, 3, 6, 12].find((n) => (plotW / hoursSpan) * n >= 48) || 24;
     const first = new Date(t0);
     first.setMinutes(0, 0, 0);
     for (let t = new Date(first); t <= t1; t = new Date(+t + 3600000)) {
