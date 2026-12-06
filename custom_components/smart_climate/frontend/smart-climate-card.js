@@ -62,8 +62,9 @@ function num(value) {
 
 function cents(price, digits = 1) {
   if (price === null || price === undefined) return '–';
+  if (Math.abs(price) >= 1) return `$${price.toFixed(2)}`;
   const c = price * 100;
-  return `${Math.abs(c) >= 100 ? Math.round(c) : c.toFixed(digits)}c`;
+  return `${c.toFixed(digits)}c`;
 }
 
 // Prices run from a few cents negative to $15/kWh in a spike: a sign-keeping
@@ -392,7 +393,15 @@ class SmartClimateCard extends HTMLElement {
       return el;
     };
     const text = (str, attrs) => {
-      const el = add('text', { 'font-size': 10, fill: 'var(--secondary-text-color)', ...attrs });
+      // A halo in the card colour keeps labels readable over lines.
+      const el = add('text', {
+        'font-size': 10,
+        fill: 'var(--secondary-text-color)',
+        stroke: 'var(--ha-card-background, var(--card-background-color, #fff))',
+        'stroke-width': 3,
+        'paint-order': 'stroke',
+        ...attrs,
+      });
       el.textContent = str;
       return el;
     };
@@ -430,7 +439,7 @@ class SmartClimateCard extends HTMLElement {
         opacity: sg.past ? 0.55 : 0.9,
       });
       if (xb - xa > 58) {
-        const t = text(k.label, { x: xa + 6, y: y0Strip + 12.5, fill: '#fff', 'font-weight': 600 });
+        const t = text(k.label, { x: xa + 6, y: y0Strip + 12.5, fill: '#fff', 'font-weight': 600, 'stroke-width': 0 });
         t.setAttribute('pointer-events', 'none');
       }
     }
@@ -557,7 +566,7 @@ class SmartClimateCard extends HTMLElement {
       ].filter((p) => p.v != null && p.t >= t0 && p.t <= t1);
       const peak = all.reduce((a, b) => (b.v > a.v ? b : a), all[0]);
       if (peak) {
-        const label = `↑ $${peak.v.toFixed(2)}/kWh`;
+        const label = `↑ ${cents(peak.v)}/kWh`;
         text(label, { x: Math.min(x(peak.t) + 4, L + plotW - 70), y: y0Price + 10, fill: 'var(--primary-text-color)', 'font-weight': 600 });
       }
     }
