@@ -105,3 +105,13 @@ def test_model_round_trip():
     assert data["reliable"] is True
     assert HouseModel.from_dict(data) == MODEL
     assert HouseModel.from_dict({"loss_per_h": 1}) is None
+
+
+def test_missing_sun_is_skipped_when_required():
+    inside, outside, solar, ac_off = synthetic_day(days=2)
+    capped = [None if 10 <= (k * STEP_S / HOUR) % 24 < 14 else s for k, s in enumerate(solar)]
+    all_spans = warmup_samples(inside, outside, capped, ac_off)
+    skipped = warmup_samples(inside, outside, capped, ac_off, require_sun=True)
+    assert len(skipped) < len(all_spans)
+    model = fit(skipped)
+    assert abs(model.sun_per_h - 0.25) < 0.03  # not dragged down by "no sun" at midday

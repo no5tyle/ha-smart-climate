@@ -563,7 +563,9 @@ class SmartClimateController:
                         hours = (
                             dt_util.parse_datetime(row["end"]) - dt_util.parse_datetime(row["start"])
                         ).total_seconds() / 3600
-                        free = (row["export"] is not None and row["export"] < 0) or inputs.curtailed
+                        free = (row["export"] is not None and row["export"] < 0) or (
+                            inputs.curtailed and row is rows[0]
+                        )
                         kwh += cool_kw * hours
                         cost += 0.0 if free else cool_kw * hours * max(row["import"] or 0.0, 0.0)
                 d["estimate"] = {"kwh": round(kwh, 1), "cost": round(cost, 2)}

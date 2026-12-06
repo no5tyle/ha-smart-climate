@@ -237,6 +237,8 @@ def plan(
             solar_kw=slot.solar_kw if slot.solar_kw is not None else (2.0 if slot.daylight else 0.0),
             battery_kw=0.0,
             outdoor_c=slot.outdoor_c,
+            curtailed=base.curtailed and index == 0,  # only the live reading is known
+            ac_kw=None,
             forecast_high_c=forecast_high_for(slot.start) or base.forecast_high_c,
             after_off_time=slot.evening,
             price_ahead_max=ahead[0] if ahead else None,

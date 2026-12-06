@@ -80,8 +80,13 @@ def warmup_samples(
     sun: list[float | None],
     ac_off: list[bool | None],
     windows_open: list[bool | None] | None = None,
+    require_sun: bool = False,
 ) -> list[tuple[float, float, float]]:
-    """(rate °C/h, outside − inside, sun kW) for each usable 30-minute span on the grid."""
+    """(rate °C/h, outside − inside, sun kW) for each usable 30-minute span on the grid.
+
+    With `require_sun`, spans where the sun reading is missing (e.g. solar output
+    while curtailed, which is capped) are skipped rather than counted as no sun.
+    """
     hours = SPAN_STEPS * STEP_S / 3600
     samples = []
     for i in range(SETTLE_STEPS, len(inside) - SPAN_STEPS):
@@ -92,6 +97,8 @@ def warmup_samples(
             continue
         steps = range(i, i + SPAN_STEPS)
         if any(inside[j] is None or outside[j] is None for j in [*steps, i + SPAN_STEPS]):
+            continue
+        if require_sun and any(sun[j] is None for j in steps):
             continue
         rate = (inside[i + SPAN_STEPS] - inside[i]) / hours
         if abs(rate) > MAX_RATE:

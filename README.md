@@ -147,9 +147,8 @@ to the last 14 days of Home Assistant's history:
     warming with the AC off (°C/h) = loss × (outside − inside) + sun × solar kW + offset
 
 It uses only periods when the AC has been off for 45 minutes and the windows are shut.
-The sun is Solcast's estimate of what the panels could make now (PowerSync's
-Solar Forecast Current), which curtailment doesn't cap; without it, the weather's UV
-index. With the AC power sensor it also learns the AC's typical draw. Everything is
+The sun is the actual solar output, skipping periods when solar is curtailed (the
+reading is capped then); without a solar sensor, the weather's UV index. With the AC power sensor it also learns the AC's typical draw. Everything is
 read from Home Assistant: Solcast is never called.
 
 The plan uses the model and PowerSync's Solcast forecast to predict the inside

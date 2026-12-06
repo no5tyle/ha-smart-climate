@@ -13,8 +13,6 @@ async def test_learns_the_house_from_recorder_history(recorder_mock, hass: HomeA
     """16 hours of an AC-off house warming in the sun: the model is learned from the recorder."""
     from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
 
-    from custom_components.smart_climate.const import CONF_SOLAR_POTENTIAL
-
     start = dt_util.parse_datetime("2026-12-05T06:00:00+10:30")
     t_in = 20.0
     for k in range(16 * 4):
@@ -25,7 +23,7 @@ async def test_learns_the_house_from_recorder_history(recorder_mock, hass: HomeA
         sun = max(0.0, 9 * math.sin((hour - 6) / 12 * math.pi))
         set_ac(hass, mode="off", temp=round(t_in, 2))
         hass.states.async_set("weather.home", "sunny", {"temperature": round(t_out, 1)})
-        hass.states.async_set("sensor.solar_potential", str(round(sun, 2)), {"unit_of_measurement": "kW"})
+        hass.states.async_set("sensor.solar_power", str(round(sun * 1000)), {"unit_of_measurement": "W"})
         hass.states.async_set("binary_sensor.window", "off")
         await hass.async_block_till_done()
         t_in += (0.12 * (t_out - t_in) + 0.2 * sun + 0.05) * 0.25
@@ -34,11 +32,7 @@ async def test_learns_the_house_from_recorder_history(recorder_mock, hass: HomeA
 
     await hass.config.async_set_time_zone("Australia/Adelaide")
     set_house(hass)
-    entry = await setup_entry(hass)
-    hass.config_entries.async_update_entry(
-        entry, options={**entry.options, CONF_SOLAR_POTENTIAL: "sensor.solar_potential"}
-    )
-    await hass.async_block_till_done()
+    await setup_entry(hass)
     controller = hass.config_entries.async_entries("smart_climate")[0].runtime_data
     await controller.house.async_learn()
     model = controller.house.model

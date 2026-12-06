@@ -126,3 +126,13 @@ def test_pre_cool_windows_merge_and_name_the_dearest_price_ahead():
     assert kinds(windows)[0] == "pre_cool"
     assert windows[0].end == NOW + timedelta(hours=2)
     assert windows[0].reason == "Store cool down to 21 °C before 120 c/kWh at 08:30"
+
+
+def test_live_curtailment_only_counts_for_the_first_slot():
+    from dataclasses import replace
+
+    imports = [0.30, 0.30, 0.30, 0.30]
+    slots = build_slots(half_hours(imports), half_hours([0.05] * 4), NOW, outdoor_at=lambda t: 32)
+    _, windows = plan(slots, replace(BASE, curtailed=True, indoor_c=24), Settings())
+    assert kinds(windows) == ["pre_cool", "hold"]
+    assert windows[0].end == NOW + timedelta(minutes=30)

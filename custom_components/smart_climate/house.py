@@ -18,15 +18,17 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_AC_POWER,
+    CONF_CURTAILMENT,
     CONF_INDOOR_TEMP,
     CONF_OUTDOOR_TEMP,
     CONF_SOLAR_POTENTIAL,
+    CONF_SOLAR_POWER,
     CONF_WEATHER,
     CONF_WINDOWS,
     DOMAIN,
 )
 from .learn import STEP_S, HouseModel, fit, resample, typical_draw, warmup_samples
-from .readings import is_on, power_kw, temperature_c, to_float
+from .readings import is_curtailed, is_on, power_kw, temperature_c, to_float
 
 if TYPE_CHECKING:
     from .controller import SmartClimateController
@@ -101,10 +103,14 @@ class HouseLearner:
         climate_id = self.controller.climate_id
         indoor_id = o.get(CONF_INDOOR_TEMP)
         outdoor_id = o.get(CONF_OUTDOOR_TEMP) or o.get(CONF_WEATHER)
-        sun_id = o.get(CONF_SOLAR_POTENTIAL)
+        # The sun on the house: actual solar output, except while curtailed (capped then).
+        # Solcast's live estimate updates too rarely to make a history; the UV index is
+        # the fallback without a solar sensor.
+        sun_id = o.get(CONF_SOLAR_POWER) or o.get(CONF_SOLAR_POTENTIAL)
+        curtail_id = o.get(CONF_CURTAILMENT)
         power_id = o.get(CONF_AC_POWER)
         windows = o.get(CONF_WINDOWS) or []
-        ids = [i for i in {climate_id, indoor_id, outdoor_id, sun_id, power_id, *windows} if i]
+        ids = [i for i in {climate_id, indoor_id, outdoor_id, sun_id, curtail_id, power_id, *windows} if i]
         end = dt_util.utcnow()
         start = end - timedelta(days=LEARN_DAYS)
         try:
@@ -146,6 +152,9 @@ class HouseLearner:
         last = end.timestamp()
         grid = partial(resample, start=first, end=last, step=STEP_S)
         inside, outside, sun, ac_off = grid(inside_pts), grid(outside_pts), grid(sun_pts), grid(off_pts)
+        if curtail_id and sun_id == o.get(CONF_SOLAR_POWER):
+            curtailed = grid(series(curtail_id, lambda s: is_curtailed(s.state, dict(s.attributes))))
+            sun = [None if c else v for v, c in zip(sun, curtailed, strict=True)]
         windows_open = None
         if window_pts:
             # Any window open at a step: resample each window then OR them.
@@ -153,7 +162,14 @@ class HouseLearner:
             windows_open = [any(v for v in col if v) for col in zip(*per_window, strict=True)]
         days = (last - first) / 86400
 
-        samples = await self.hass.async_add_executor_job(warmup_samples, inside, outside, sun, ac_off, windows_open)
+        samples = await self.hass.async_add_executor_job(
+            partial(warmup_samples, require_sun=any(v is not None for v in sun)),
+            inside,
+            outside,
+            sun,
+            ac_off,
+            windows_open,
+        )
         model = fit(samples, days)
         if model is None:
             self.status = f"Not enough AC-off history yet ({len(samples)} samples, need 24)"
