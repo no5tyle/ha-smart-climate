@@ -515,34 +515,51 @@ class SmartClimateCard extends HTMLElement {
     path(stepPts(slots, 'outdoor'), yT, { stroke: this._color(SERIES.outside), 'stroke-dasharray': '4 3', opacity: 0.8 });
     path(extendToNow(h.inside || []), yT, { stroke: this._color(SERIES.inside) });
 
-    // --- price panel
+    // --- price panel: linear around the thresholds that drive decisions; a
+    // spike above the cap is clipped and labelled with its peak.
     const pVals = [
       ...(h.imp || []).map((p) => p.v),
       ...(h.exp || []).map((p) => p.v),
       ...slots.flatMap((sl) => [sl.import, sl.export]),
-      0,
-      s.peak_price,
     ].filter((v) => v != null);
-    let pMin = Math.min(...pVals);
-    let pMax = Math.max(...pVals);
-    if (!Number.isFinite(pMin)) [pMin, pMax] = [0, 0.5];
-    const sMin = pScale(pMin) - 0.03;
-    const sMax = pScale(pMax) + 0.03;
-    const yP = (v) => y0Price + H.price - ((pScale(v) - sMin) / (sMax - sMin)) * H.price;
+    const cap = Math.max((s.spike_price ?? 0.6) * 1.5, (s.peak_price ?? 0.35) * 2, 0.5);
+    const rawMax = pVals.length ? Math.max(...pVals) : 0.5;
+    const rawMin = pVals.length ? Math.min(...pVals) : 0;
+    const pTop = Math.min(Math.max(rawMax, (s.peak_price ?? 0.35) + 0.05), cap);
+    const pBot = Math.min(0, Math.floor(rawMin * 20) / 20);
+    const yP = (v) => y0Price + H.price - ((Math.min(Math.max(v, pBot), pTop) - pBot) / (pTop - pBot)) * H.price;
     text('c/kWh', { x: L - 6, y: y0Price - 4, 'text-anchor': 'end' });
-    const pTicks = [-0.5, -0.1, 0, 0.1, 0.3, 1, 3, 10, 30].filter((v) => v >= pMin - 0.01 && v <= pMax + 0.01);
-    for (const v of pTicks) {
-      add('line', { x1: L, x2: L + plotW, y1: yP(v), y2: yP(v), stroke: 'var(--divider-color)', 'stroke-width': v === 0 ? 1.5 : 1 });
-      text(String(Math.round(v * 100)), { x: L - 6, y: yP(v) + 3, 'text-anchor': 'end' });
+    const span = pTop - pBot;
+    const pStep = span > 1.2 ? 0.25 : span > 0.6 ? 0.2 : 0.1;
+    for (let v = Math.ceil(pBot / pStep) * pStep; v <= pTop + 1e-9; v += pStep) {
+      const vv = Math.round(v * 100) / 100;
+      add('line', { x1: L, x2: L + plotW, y1: yP(vv), y2: yP(vv), stroke: 'var(--divider-color)', 'stroke-width': vv === 0 ? 1.5 : 1 });
+      text(String(Math.round(vv * 100)), { x: L - 6, y: yP(vv) + 3, 'text-anchor': 'end' });
+    }
+    if (pBot < 0) {
+      add('line', { x1: L, x2: L + plotW, y1: yP(0), y2: yP(0), stroke: 'var(--secondary-text-color)', 'stroke-width': 1 });
     }
     for (const [label, v] of [
       ['cheap', s.cheap_price],
       ['peak', s.peak_price],
       ['spike', s.spike_price],
     ]) {
-      if (v == null || v < pMin || v > pMax) continue;
+      if (v == null || v < pBot || v > pTop) continue;
       add('line', { x1: L, x2: L + plotW, y1: yP(v), y2: yP(v), stroke: 'var(--secondary-text-color)', 'stroke-dasharray': '2 3', 'stroke-width': 1 });
-      text(`${label} ${cents(v, 0)}`, { x: L + plotW - 4, y: yP(v) - 3, 'text-anchor': 'end' });
+      text(`${label} ${cents(v, 0)}`, { x: L + 4, y: yP(v) - 3 });
+    }
+    if (rawMax > pTop) {
+      // Label the highest clipped price where it happens.
+      const all = [
+        ...(h.imp || []).map((p) => ({ t: p.t, v: p.v })),
+        ...slots.map((sl) => ({ t: sl.startD, v: sl.import })),
+        ...slots.map((sl) => ({ t: sl.startD, v: sl.export })),
+      ].filter((p) => p.v != null && p.t >= t0 && p.t <= t1);
+      const peak = all.reduce((a, b) => (b.v > a.v ? b : a), all[0]);
+      if (peak) {
+        const label = `↑ $${peak.v.toFixed(2)}/kWh`;
+        text(label, { x: Math.min(x(peak.t) + 4, L + plotW - 70), y: y0Price + 10, fill: 'var(--primary-text-color)', 'font-weight': 600 });
+      }
     }
     path(extendToNow(h.exp || []), yP, { stroke: this._color(SERIES.export) }, true);
     path(stepPts(slots, 'export'), yP, { stroke: this._color(SERIES.export), 'stroke-dasharray': '4 3', opacity: 0.85 });

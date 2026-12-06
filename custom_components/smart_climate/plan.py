@@ -65,6 +65,7 @@ class Window:
     import_prices: list[float] = field(default_factory=list)
     export_prices: list[float] = field(default_factory=list)
     outdoor: list[float] = field(default_factory=list)
+    ahead: tuple[float, datetime] | None = None  # the dearest price a pre-cool is getting ahead of
 
     def as_dict(self) -> dict:
         def stats(values: list[float]) -> dict | None:
@@ -262,11 +263,14 @@ def plan(
             }
         )
         last = windows[-1] if windows else None
-        if last and last.kind == kind and last.setpoint_c == setpoint and last.reason == reason:
+        if last and last.kind == kind and last.setpoint_c == setpoint:
             last.end = slot.end
         else:
             last = Window(slot.start, slot.end, kind, setpoint, reason)
             windows.append(last)
+        if decision.rule == Rule.PRE_COOL and ahead and (last.ahead is None or ahead[0] > last.ahead[0]):
+            last.ahead = ahead
+            last.reason = reason
         if slot.import_price is not None:
             last.import_prices.append(slot.import_price)
         if slot.export_price is not None:

@@ -114,3 +114,13 @@ def test_missing_end_time_uses_duration_then_next_start():
     ]
     slots = build_slots(entries, [], NOW)
     assert [s.end - s.start for s in slots] == [timedelta(minutes=5), timedelta(minutes=30), timedelta(minutes=30)]
+
+
+def test_pre_cool_windows_merge_and_name_the_dearest_price_ahead():
+    imports = [0.05, 0.05, 0.05, 0.05, 0.45, 1.20, 0.50]
+    exports = [-0.02, -0.02, 0.01, 0.01, 0.10, 0.90, 0.20]
+    slots = build_slots(half_hours(imports), half_hours(exports), NOW, outdoor_at=lambda t: 32)
+    _, windows = plan(slots, BASE, Settings())
+    assert kinds(windows)[0] == "pre_cool"
+    assert windows[0].end == NOW + timedelta(hours=2)
+    assert windows[0].reason == "Store cool down to 21 °C before 120 c/kWh at 08:30"
