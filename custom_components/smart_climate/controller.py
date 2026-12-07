@@ -59,7 +59,7 @@ from .const import (
     NOTIFY_RULES,
     STORAGE_VERSION,
 )
-from .engine import Action, Decision, HvacMode, Inputs, Rule, Settings, decide
+from .engine import STORE_COOL_RULES, Action, Decision, HvacMode, Inputs, Rule, Settings, decide
 from .house import HouseLearner
 from .learn import predict
 from .plan import build_slots, plan
@@ -68,6 +68,7 @@ from .readings import (
     forecast_high_for_today,
     is_curtailed,
     is_on,
+    is_stale,
     power_kw,
     price_ahead,
     price_per_kwh,
@@ -83,6 +84,7 @@ _LOGGER = logging.getLogger(__name__)
 PRICE_SMOOTH_MINUTES = 30  # decide on a half-hour average, not each 5-minute price
 POWER_SMOOTH_MINUTES = 5  # battery and grid flows, averaged
 CURTAIL_HOLD_SECONDS = 180  # curtailment must hold this long before it counts
+METER_STALE_MINUTES = 30  # an AC meter silent this long is treated as offline
 
 # Fan speeds the engine asks for, and what to use on units without them.
 FAN_FALLBACKS = {"focus": ["focus", "high"], "high": ["high"], "medium": ["medium", "auto"], "auto": ["auto"]}
@@ -125,6 +127,8 @@ class SmartClimateController:
         self.house = HouseLearner(hass, self)
         self.today: dict[str, Any] = {"date": None, "kwh": 0.0, "cost": 0.0, "free_kwh": 0.0}
         self._energy_last: float | None = None
+        self.ac_meter_stale = False
+        self._store_cool_ts: float | None = None
         self.predicted: list[tuple[float, float]] = []
         self.run_started: datetime | None = None
         self._price_samples: list[tuple[float, float]] = []
@@ -506,6 +510,11 @@ class SmartClimateController:
         today = dt_util.now().date().isoformat()
         if self.today.get("date") != today:
             self.today = {"date": today, "kwh": 0.0, "cost": 0.0, "free_kwh": 0.0}
+        if meter is not None and self._meter_stale(meter):
+            # A frozen meter: when it comes back, the jump spans an unknown stretch
+            # at unknown prices, so start counting afresh rather than price it now.
+            self._energy_last = None
+            return
         if reading is None:
             return
         last, self._energy_last = self._energy_last, reading
@@ -608,6 +617,10 @@ class SmartClimateController:
         battery_power = self._state(o.get(CONF_BATTERY_POWER))
         curtailment = self._state(o.get(CONF_CURTAILMENT))
         ac_power = self._state(o.get(CONF_AC_POWER))
+        energy_meter = self._state(o.get(CONF_AC_ENERGY))
+        self.ac_meter_stale = any(m is not None and self._meter_stale(m) for m in (ac_power, energy_meter))
+        if ac_power is not None and self._meter_stale(ac_power):
+            ac_power = None  # e.g. the meter dropped off Wi-Fi and kept its last reading
         forecast = self._state(o.get(CONF_PRICE_FORECAST))
         spike = self._state(o.get(CONF_PRICE_SPIKE))
         outdoor = self._state(o.get(CONF_OUTDOOR_TEMP))
@@ -653,11 +666,15 @@ class SmartClimateController:
         elif self.run_started is None:
             self.run_started = dt_util.utcnow()  # e.g. after a restart: count from now
         run_minutes = (dt_util.utcnow() - self.run_started).total_seconds() / 60 if self.run_started else None
+        if not self.owns_ac or mode != HvacMode.COOL:
+            self._store_cool_ts = None
+        store_cool_minutes_ago = (now_ts - self._store_cool_ts) / 60 if self._store_cool_ts is not None else None
 
         return Inputs(
             curtailed=curtailed,
             off_minutes=off_minutes,
             import_price_now=import_price,
+            store_cool_minutes_ago=store_cool_minutes_ago,
             ac_kw=power_kw(ac_power.state, self._unit(ac_power)) if ac_power else None,
             fan_mode=climate.attributes.get("fan_mode") if climate else None,
             trend_c_per_h=trend_per_hour(self._indoor_samples, now_ts, self.settings.runaway_minutes),
@@ -682,6 +699,11 @@ class SmartClimateController:
         )
 
     @staticmethod
+    def _meter_stale(state: State) -> bool:
+        reported = getattr(state, "last_reported", None) or state.last_updated
+        return is_stale(reported, dt_util.utcnow(), METER_STALE_MINUTES)
+
+    @staticmethod
     def _steady(samples: list[tuple[float, float]], value: float | None, now_ts: float, minutes: float) -> float | None:
         """Add the latest reading to `samples` and return the average over `minutes`."""
         if value is not None and (not samples or samples[-1][1] != value or now_ts - samples[-1][0] > 60):
@@ -703,6 +725,13 @@ class SmartClimateController:
         inputs = await self.async_gather_inputs()
         decision = decide(inputs, self.settings)
         self.last_inputs, self.last_decision = inputs, decision
+        if (
+            decision.action == Action.RUN
+            and decision.rule.value in STORE_COOL_RULES
+            and decision.mode == HvacMode.COOL
+            and not decision.details.get("held")
+        ):
+            self._store_cool_ts = dt_util.utcnow().timestamp()
         self.last_evaluated = dt_util.utcnow()
         self._track_energy(inputs)
         try:
@@ -935,6 +964,7 @@ class SmartClimateController:
             else None,
             "last_command": asdict(self.tracker.last) if self.tracker.last else None,
             "today": self.today,
+            "ac_meter_stale": self.ac_meter_stale,
             "house": {
                 **self.house.as_dict(),
                 "drift_now": round(

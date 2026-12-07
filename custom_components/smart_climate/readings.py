@@ -183,3 +183,12 @@ class Debounce:
     def waiting(self) -> bool:
         """Whether a different reading is waiting to take over."""
         return self._since is not None
+
+
+def is_stale(reported: datetime | None, now: datetime, minutes: float) -> bool:
+    """True when a sensor hasn't reported for `minutes` (e.g. a meter that dropped off Wi-Fi).
+
+    Some devices keep their last value rather than going unavailable, so a frozen reading
+    has to be spotted by its age.
+    """
+    return reported is None or now - reported > timedelta(minutes=minutes)

@@ -310,3 +310,85 @@ async def test_plan_sensor_projects_the_forecast(hass: HomeAssistant, services, 
     assert state.attributes["windows"][-1]["start"].startswith("2026-12-06T07:30:00")  # 18:00 local
     assert len(state.attributes["slots"]) == 27  # the 11:30 period ended at noon
     assert state.attributes["next"]["kind"] == "hold"
+
+
+async def test_2026_12_06_stale_ac_meter_ignored(hass: HomeAssistant, services, freezer):
+    """The Shelly EM dropped off Wi-Fi at 16:15 and kept its last reading (3.39 kW, 74.75 kWh).
+
+    A meter that hasn't reported for 30 minutes is treated as offline: no AC power, and
+    today's kWh doesn't price the jump when it comes back.
+    """
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.smart_climate.const import CONF_AC_ENERGY, CONF_AC_POWER
+
+    from .conftest import OPTIONS
+
+    set_ac(hass, temp=22.0)
+    set_house(hass)
+    hass.states.async_set("sensor.ac_power", "3386.97", {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.ac_energy", "74.75", {"unit_of_measurement": "kWh"})
+    options = {**OPTIONS, CONF_AC_POWER: "sensor.ac_power", CONF_AC_ENERGY: "sensor.ac_energy"}
+    entry = MockConfigEntry(domain=DOMAIN, title="Smart Climate AC", data={}, options=options, unique_id=CLIMATE)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    controller = entry.runtime_data
+    assert controller.last_inputs.ac_kw == 3.38697
+    assert controller.ac_meter_stale is False
+
+    # Everything else keeps reporting; the meter goes quiet.
+    for _ in range(7):
+        freezer.tick(timedelta(minutes=5))
+        set_house(hass)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert controller.last_inputs.ac_kw is None
+    assert controller.ac_meter_stale is True
+    assert controller.snapshot()["ac_meter_stale"] is True
+
+    # It comes back 3 kWh later: the gap isn't counted (or priced) as today's use.
+    hass.states.async_set("sensor.ac_energy", "77.75", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.ac_power", "0", {"unit_of_measurement": "W"})
+    freezer.tick(timedelta(minutes=5))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert controller.ac_meter_stale is False
+    assert controller.last_inputs.ac_kw == 0
+    assert controller.today["kwh"] == 0
+
+
+async def test_2026_12_06_precool_holds_through_curtailment_flicker(hass: HomeAssistant, services, freezer):
+    """16:06: cheap power stopped mid pre-cool and came back at 16:31; the setpoint flipped each time.
+
+    Now a pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops.
+    """
+
+    def hot_afternoon(feed_in: float) -> None:
+        set_house(hass, feed_in=feed_in, solar_kw=5.0, grid_kw=-0.5)
+        hass.states.async_set("weather.home", "sunny", {"temperature": 33})
+
+    set_ac(hass, temp=24.5)
+    hot_afternoon(-0.01)
+    await setup_entry(hass, enabled=True)
+    assert hass.states.get(RULE).state == "spare_solar"
+    assert services["set_temperature"][-1].data["temperature"] == 21.0
+    set_ac(hass, mode="cool", temp=24.3, setpoint=21.0, fan="high")
+    await hass.async_block_till_done()
+
+    # Feed-in goes positive again: no longer cheap, but the pre-cool carries on.
+    for minutes in (5, 10):
+        freezer.tick(timedelta(minutes=5))
+        hot_afternoon(0.08)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+        assert hass.states.get(RULE).state == "pre_cool", minutes
+        assert hass.states.get(REASON).state.startswith("Still pre-cooling: cheap power stopped")
+    assert services["set_temperature"][-1].data["temperature"] == 21.0
+
+    # Past 15 minutes: back to the normal rules.
+    freezer.tick(timedelta(minutes=10))
+    hot_afternoon(0.08)
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(RULE).state != "pre_cool"

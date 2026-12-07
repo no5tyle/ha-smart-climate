@@ -148,3 +148,15 @@ def test_debounce_needs_the_new_value_to_hold():
     assert d.update(False, 60) is False and not d.waiting  # flicker ignored
     assert d.update(True, 100) is False
     assert d.update(True, 290) is True and not d.waiting
+
+
+def test_2026_12_06_stale_ac_meter_ignored():
+    """The Shelly EM dropped off Wi-Fi at 16:15 and kept reading 3.39 kW all night."""
+    from datetime import datetime, timedelta
+
+    from readings import is_stale
+
+    now = datetime(2026, 12, 7, 7, 30, tzinfo=UTC)
+    assert is_stale(now - timedelta(hours=15), now, 30)
+    assert is_stale(None, now, 30)
+    assert not is_stale(now - timedelta(minutes=2), now, 30)

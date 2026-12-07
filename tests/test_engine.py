@@ -613,3 +613,89 @@ def test_paid_to_import_acts_on_the_latest_price():
     d = run(import_price=0.05, import_price_now=-0.02, grid_kw=0.5, indoor_c=23)
     assert d.rule == Rule.PAID_TO_IMPORT
     assert run(import_price=-0.01, import_price_now=0.20, grid_kw=0.5, indoor_c=23).rule != Rule.PAID_TO_IMPORT
+
+
+# --- 0.8.1 regressions (weekly review, 7 Dec) --------------------------------
+
+SIMON = Settings(day_min_c=19, day_max_c=24, day_target_c=21, night_target_c=21)
+
+PRE_COOL_RUN = dict(
+    hvac_mode=HvacMode.COOL,
+    owns_ac=True,
+    run_minutes=40,
+    trend_c_per_h=-1.0,
+    import_price=0.30,
+    export_price=0.02,
+    battery_pct=60,
+    solar_kw=4.0,
+    outdoor_c=33,
+    forecast_high_c=33,
+    price_ahead_max=0.96,
+    price_ahead_at="18:30",
+)
+
+
+def test_2026_12_06_precool_holds_through_curtailment_flicker():
+    """16:06: curtailment went Normal at 22.3 °C mid pre-cool; 0.8.0 switched to comfort (21 °C).
+
+    It came back at 16:31, so the setpoint flipped 19 <-> 21 six times in 100 minutes.
+    A pre-cool we started now carries on for 15 minutes after the cheap power stops.
+    """
+    d = run(SIMON, **PRE_COOL_RUN, indoor_c=22.3, curtailed=False, store_cool_minutes_ago=7)
+    assert (d.rule, d.mode, d.setpoint_c, d.fan) == (Rule.PRE_COOL, HvacMode.COOL, 19.0, "high")
+    assert d.details["held"] is True
+    assert d.reason == "Still pre-cooling: cheap power stopped 7 min ago"
+
+
+def test_precool_hold_ends_after_15_minutes():
+    d = run(SIMON, **PRE_COOL_RUN, indoor_c=22.3, curtailed=False, store_cool_minutes_ago=16)
+    assert (d.rule, d.setpoint_c) == (Rule.COOLING, 21.0)
+
+
+def test_precool_hold_only_for_our_own_cooling_run():
+    d = run(SIMON, **{**PRE_COOL_RUN, "owns_ac": False}, indoor_c=22.3, store_cool_minutes_ago=5)
+    assert d.rule != Rule.PRE_COOL
+
+
+def test_precool_hold_still_gives_way_to_window_spike_and_evening():
+    held = dict(**PRE_COOL_RUN, indoor_c=22.3, store_cool_minutes_ago=5)
+    assert run(SIMON, **held, window_open=True).rule == Rule.WINDOW_OPEN
+    assert run(SIMON, **{**held, "import_price": 0.9}).rule == Rule.PRICE_SPIKE
+    assert run(SIMON, **held, after_off_time=True).rule == Rule.EVENING_OFF
+
+
+def test_precool_hold_stops_near_the_bottom_of_the_range():
+    d = run(SIMON, **PRE_COOL_RUN, indoor_c=19.4, store_cool_minutes_ago=5)
+    assert d.rule != Rule.PRE_COOL
+
+
+def test_2026_12_07_no_paid_cooling_when_already_cold():
+    """Plan for 7 Dec: paid to import 11:00–15:00 (-2 to -3 c/kWh) with the house at 15.3 °C.
+
+    Cooling to 19 °C does nothing in a house that's already below it, except run the fan.
+    """
+    d = run(
+        SIMON, import_price=-0.03, export_price=-0.12, grid_kw=0.5, indoor_c=15.3, outdoor_c=17.6, forecast_high_c=18.5
+    )
+    assert d.rule != Rule.PAID_TO_IMPORT
+    assert d.action == Action.NONE
+
+
+def test_paid_cooling_still_runs_once_above_the_bottom_of_the_range():
+    d = run(
+        SIMON, import_price=-0.03, export_price=-0.12, grid_kw=0.5, indoor_c=19.6, outdoor_c=17.6, forecast_high_c=18.5
+    )
+    assert (d.rule, d.mode, d.setpoint_c) == (Rule.PAID_TO_IMPORT, HvacMode.COOL, 19.0)
+
+
+def test_paid_heating_still_runs_when_cold_in_heating_season():
+    d = run(
+        replace(SIMON, heating_enabled=True),
+        import_price=-0.03,
+        export_price=-0.12,
+        grid_kw=0.5,
+        indoor_c=15.3,
+        outdoor_c=12,
+        forecast_high_c=16,
+    )
+    assert (d.rule, d.mode) == (Rule.PAID_TO_IMPORT, HvacMode.HEAT)

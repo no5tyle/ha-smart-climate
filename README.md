@@ -21,11 +21,11 @@ rule that applies wins:
 |---|-----------|----------|
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
-| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening |
+| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening. Skipped when the house is already at or below the bottom of the range and not heating (the AC would only run its fan) |
 | 4 | A window is open | Switch off what Smart Climate started |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
-| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season |
+| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season. A pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops, so flickering curtailment doesn't flip it between pre-cooling and comfort |
 | 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
 | 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
 | 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (the battery powering the house, not just exporting, or peak price): only cool once above the range, just back inside it, then stop |
@@ -157,7 +157,10 @@ The plan uses the model and PowerSync's Solcast forecast to predict the inside
 temperature through the day (shown dashed on the card), and estimates the energy and
 cost of each pre-cool window. With an AC energy meter, the card shows today's AC
 energy and cost: free while solar is curtailed, the import price when importing,
-and otherwise the feed-in price you gave up.
+and otherwise the feed-in price you gave up. A meter that hasn't reported for 30
+minutes is treated as offline (some keep their last reading when they drop off Wi-Fi):
+its power is ignored, the gap isn't counted in today's total, and diagnostics show
+`ac_meter_stale`.
 
 **Curtailment.** With a curtailment entity (PowerSync's DC Solar Curtailment), solar
 being curtailed counts as free power: the AC pre-cools regardless of the solar and

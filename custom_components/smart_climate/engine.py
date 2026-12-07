@@ -116,6 +116,7 @@ class Settings:
     runaway_minutes: float = 15.0  # ...after the AC has been running this long
     min_run_minutes: float = 15.0  # once started, run at least this long (protects the compressor)
     min_off_minutes: float = 10.0  # once stopped, rest at least this long
+    precool_hold_minutes: float = 15.0  # keep a pre-cool going this long after cheap power stops
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,7 @@ class Inputs:
     ac_kw: float | None = None  # what the AC is drawing now
     off_minutes: float | None = None  # how long the compressor has been off (None: long enough / unknown)
     import_price_now: float | None = None  # the latest 5-minute price; import_price is smoothed
+    store_cool_minutes_ago: float | None = None  # since our run last stored cool on cheap power (None: not lately)
 
 
 @dataclass(frozen=True)
@@ -289,6 +291,8 @@ def _decide(i: Inputs, s: Settings) -> Decision:
         "expensive_ahead": expensive_ahead,
     }
 
+    cooling_ours_now = i.owns_ac and i.hvac_mode == HvacMode.COOL
+
     def stop_if_ours(rule: Rule, reason: str) -> Decision:
         if i.owns_ac and i.hvac_mode != HvacMode.OFF:
             return Decision(Action.OFF, rule, reason, details=details)
@@ -312,7 +316,9 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     # Being paid is acted on straight away (the latest 5-minute price); everything
     # else uses the smoothed price so a jumpy market doesn't flip decisions.
     paid = i.import_price if i.import_price_now is None else i.import_price_now
-    if paid < 0 and (i.grid_kw > 0.05 or i.export_price <= 0):
+    # Not when the house is already at or below the bottom of the range: in cool mode the
+    # AC has nothing to do, and it would only run its fan.
+    if paid < 0 and (i.grid_kw > 0.05 or i.export_price <= 0) and (wants_heat or t > low):
         price = f"{_fmt(round(paid * 100, 1))} c/kWh"
         suffix = ", windows open" if i.window_open else ""
         if wants_heat:
@@ -346,6 +352,27 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     # 7. Cheap power: store cool in the house, sooner if an expensive period is coming.
     #    Only once it's warmer outside than in: before that the house isn't gaining heat.
     warming = i.outdoor_c is None or i.outdoor_c > t
+    # A pre-cool we started carries on for a while after the cheap power stops, so
+    # curtailment or a negative feed-in that flickers on and off doesn't flip the
+    # setpoint between pre-cooling and comfort every few minutes.
+    if (
+        not cheap
+        and not i.night
+        and warming
+        and cooling_ours_now
+        and i.store_cool_minutes_ago is not None
+        and i.store_cool_minutes_ago < s.precool_hold_minutes
+        and t > low + 0.5
+    ):
+        return Decision(
+            Action.RUN,
+            Rule.PRE_COOL,
+            f"Still pre-cooling: cheap power stopped {i.store_cool_minutes_ago:.0f} min ago",
+            HvacMode.COOL,
+            float(low),
+            "high",
+            {**details, "held": True},
+        )
     if cheap and not i.night:
         if i.curtailed:
             source = "curtailed solar"
