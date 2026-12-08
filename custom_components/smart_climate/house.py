@@ -27,8 +27,8 @@ from .const import (
     CONF_WINDOWS,
     DOMAIN,
 )
-from .learn import STEP_S, HouseModel, fit, resample, typical_draw, warmup_samples
-from .readings import is_curtailed, is_on, power_kw, temperature_c, to_float
+from .learn import STEP_S, HouseModel, fit, fit_open, open_window_samples, resample, typical_draw, warmup_samples
+from .readings import is_curtailed, is_on, power_kw, temperature_c, to_float, wind_kmh
 
 if TYPE_CHECKING:
     from .controller import SmartClimateController
@@ -110,7 +110,8 @@ class HouseLearner:
         curtail_id = o.get(CONF_CURTAILMENT)
         power_id = o.get(CONF_AC_POWER)
         windows = o.get(CONF_WINDOWS) or []
-        ids = [i for i in {climate_id, indoor_id, outdoor_id, sun_id, curtail_id, power_id, *windows} if i]
+        weather_id = o.get(CONF_WEATHER)
+        ids = [i for i in {climate_id, indoor_id, outdoor_id, weather_id, sun_id, curtail_id, power_id, *windows} if i]
         end = dt_util.utcnow()
         start = end - timedelta(days=LEARN_DAYS)
         try:
@@ -171,6 +172,24 @@ class HouseLearner:
             windows_open,
         )
         model = fit(samples, days)
+        if model is not None and windows_open is not None:
+            # Wind from the weather entity (met.no and the like give it as an attribute).
+            wind = grid(
+                series(
+                    weather_id,
+                    lambda s: wind_kmh(s.attributes.get("wind_speed"), s.attributes.get("wind_speed_unit")),
+                )
+            )
+            open_samples = await self.hass.async_add_executor_job(
+                partial(open_window_samples, require_sun=any(v is not None for v in sun)),
+                inside,
+                outside,
+                sun,
+                ac_off,
+                windows_open,
+                wind,
+            )
+            fit_open(model, open_samples)
         if model is None:
             self.status = f"Not enough AC-off history yet ({len(samples)} samples, need 24)"
             _LOGGER.info("Smart Climate: %s", self.status)
@@ -185,6 +204,18 @@ class HouseLearner:
             if model.reliable
             else f"Learned, but the fit is weak (R² {model.r2:g}, {model.samples} samples); not used yet"
         )
+        if windows_open is not None:
+            self.status += f". {_open_status(model)}"
         _LOGGER.info("Smart Climate house model: %s", model)
         await self._store.async_save(self.as_dict())
         self.controller.schedule_evaluate(delay=1)
+
+
+def _open_status(model: HouseModel) -> str:
+    """How the open-window part of the fit went, in a sentence."""
+    if model.open_loss_per_h is None:
+        return f"Windows open: not enough history yet ({model.open_samples} half-hours, need 24)"
+    fit = f"{model.open_samples} half-hours, R² {model.open_r2:g}"
+    if model.open_reliable:
+        return f"Windows open: learned from {fit}"
+    return f"Windows open: learned, but not used yet ({fit})"

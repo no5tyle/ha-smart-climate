@@ -149,6 +149,20 @@ to up to 30 days of Home Assistant's history (as much as the recorder keeps; its
     warming with the AC off (°C/h) = loss × (outside − inside) + sun × solar kW + offset
 
 It uses only periods when the AC has been off for 45 minutes and the windows are shut.
+
+**Open windows and wind.** With a window open the house follows the outside temperature
+faster (it heats up faster on a hot day and cools down faster on a cool evening), and
+faster again in a breeze. From the periods when the AC was off and a window was open
+the whole time, it learns two more numbers on top of the shut-house fit:
+
+    loss with windows open = loss + open loss + open wind × wind km/h
+
+The wind comes from the weather entity (`wind_speed`, converted to km/h; the hourly
+forecast for the plan). Without wind data only the flat open loss is learned. The
+open-window part is used only once both fits are good (R² 0.2 or better, with at least
+6 hours of open-window data); until then it is shown in diagnostics
+(`open_loss_per_h`, `open_wind_per_h`, `open_r2`, `open_reliable`) and in the learning
+status, but has no effect. Once used, the plan assumes the windows stay as they are now.
 The sun is the actual solar output, skipping periods when solar is curtailed (the
 reading is capped then); without a solar sensor, the weather's UV index. With the AC power sensor it also learns the AC's typical draw. Everything is
 read from Home Assistant: Solcast is never called.

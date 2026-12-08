@@ -76,6 +76,7 @@ from .readings import (
     time_weighted_mean,
     to_float,
     trend_per_hour,
+    wind_kmh,
 )
 from .tracker import AcState, CommandTracker
 
@@ -119,6 +120,7 @@ class SmartClimateController:
         self._forecast_date: str | None = None
         self._forecast_fetched: datetime | None = None
         self._hourly: list[tuple[datetime, float]] = []
+        self._hourly_wind: list[tuple[datetime, float]] = []  # km/h
         self._hourly_fetched: datetime | None = None
         self.plan_rows: list[dict] = []
         self.plan_windows: list[dict] = []
@@ -416,13 +418,18 @@ class SmartClimateController:
         except Exception as err:  # noqa: BLE001 - the plan is optional
             _LOGGER.debug("Hourly forecast unavailable from %s: %s", weather, err)
             return self._hourly
-        hourly = []
+        hourly, winds = [], []
+        state = self._state(weather)
+        wind_unit = state.attributes.get("wind_speed_unit") if state else None
         for entry in ((response or {}).get(weather) or {}).get("forecast") or []:
             when = dt_util.parse_datetime(str(entry.get("datetime", "")))
             temp = to_float(entry.get("temperature"))
             if when and temp is not None:
                 hourly.append((when, temp))
+            if when and (wind := wind_kmh(entry.get("wind_speed"), wind_unit)) is not None:
+                winds.append((when, wind))
         self._hourly = sorted(hourly)
+        self._hourly_wind = sorted(winds)
         self._hourly_fetched = dt_util.utcnow()
         return self._hourly
 
@@ -437,6 +444,23 @@ class SmartClimateController:
         if best is None and self.last_inputs:
             return self.last_inputs.outdoor_c
         return best
+
+    def _wind_now(self) -> float | None:
+        """The weather entity's current wind speed in km/h."""
+        state = self._state(self.options.get(CONF_WEATHER))
+        if state is None:
+            return None
+        return wind_kmh(state.attributes.get("wind_speed"), state.attributes.get("wind_speed_unit"))
+
+    def _wind_at(self, ts: float) -> float | None:
+        """The hourly forecast wind (km/h) for the hour containing `ts`; the current wind before it."""
+        best = None
+        for start, wind in self._hourly_wind:
+            if start.timestamp() <= ts:
+                best = wind
+            else:
+                break
+        return self._wind_now() if best is None else best
 
     def _forecast_high_for(self, when: datetime) -> float | None:
         day = dt_util.as_local(when).date()
@@ -501,6 +525,8 @@ class SmartClimateController:
             outdoor_at,
             lambda ts: self._sun_at(ts),
             limit_at,
+            windows_open=inputs.window_open,
+            wind_at=self._wind_at,
         )
 
     def _track_energy(self, inputs: Inputs) -> None:
@@ -969,12 +995,17 @@ class SmartClimateController:
                 **self.house.as_dict(),
                 "drift_now": round(
                     self.house.model.drift(
-                        self.last_inputs.indoor_c, self.last_inputs.outdoor_c, self._sun_at(dt_util.utcnow())
+                        self.last_inputs.indoor_c,
+                        self.last_inputs.outdoor_c,
+                        self._sun_at(dt_util.utcnow()),
+                        self.last_inputs.window_open,
+                        self._wind_now(),
                     ),
                     2,
                 )
                 if self.house.model and self.last_inputs and self.last_inputs.indoor_c is not None
                 else None,
+                "wind_kmh_now": self._wind_now(),
             },
             "entities": {
                 "climate": self.climate_id,

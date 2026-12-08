@@ -3,7 +3,17 @@
 import math
 import random
 
-from learn import STEP_S, HouseModel, fit, predict, resample, typical_draw, warmup_samples
+from learn import (
+    STEP_S,
+    HouseModel,
+    fit,
+    fit_open,
+    open_window_samples,
+    predict,
+    resample,
+    typical_draw,
+    warmup_samples,
+)
 
 HOUR = 3600
 
@@ -115,3 +125,113 @@ def test_missing_sun_is_skipped_when_required():
     assert len(skipped) < len(all_spans)
     model = fit(skipped)
     assert abs(model.sun_per_h - 0.25) < 0.03  # not dragged down by "no sun" at midday
+
+
+def windowed_days(loss=0.15, sun=0.25, offset=0.1, open_loss=0.3, open_wind=0.02, days=6, wind_varies=True, seed=2):
+    """A house whose windows are open 08:00-14:00 on alternate days, with a breeze that changes by day."""
+    rnd = random.Random(seed)
+    n = int(days * 24 * HOUR / STEP_S)
+    inside, outside, solar, ac_off, windows, wind = [], [], [], [], [], []
+    t_in = 22.0
+    for k in range(n):
+        day, hour = divmod(k * STEP_S / HOUR, 24)
+        t_out = 22 + 10 * math.sin((hour - 9) / 24 * 2 * math.pi)
+        s = max(0.0, 9 * math.sin((hour - 6) / 12 * math.pi)) if 6 <= hour <= 18 else 0.0
+        is_open = int(day) % 2 == 0 and 8 <= hour < 14
+        w = (5 + 25 * rnd.random()) if wind_varies else 10.0
+        inside.append(round(t_in, 3))
+        outside.append(t_out)
+        solar.append(s)
+        ac_off.append(True)
+        windows.append(is_open)
+        wind.append(w)
+        k_loss = loss + (open_loss + open_wind * w if is_open else 0.0)
+        t_in += (k_loss * (t_out - t_in) + sun * s + offset) * STEP_S / HOUR
+    return inside, outside, solar, ac_off, windows, wind
+
+
+def test_learns_open_window_and_wind_terms():
+    inside, outside, solar, ac_off, windows, wind = windowed_days(days=10)
+    model = fit(warmup_samples(inside, outside, solar, ac_off, windows), days=10)
+    assert model.reliable and abs(model.loss_per_h - 0.15) < 0.02
+    fit_open(model, open_window_samples(inside, outside, solar, ac_off, windows, wind))
+    assert model.open_samples >= 24
+    assert model.open_reliable, model
+    # Wind holds within a 15-minute step here but the span averages two, so allow some slack.
+    assert abs(model.open_loss_per_h - 0.3) < 0.1
+    assert abs(model.open_wind_per_h - 0.02) < 0.006
+
+
+def test_open_windows_without_wind_data_learn_a_flat_extra_loss():
+    inside, outside, solar, ac_off, windows, _ = windowed_days(days=10, open_wind=0.0)
+    model = fit(warmup_samples(inside, outside, solar, ac_off, windows))
+    fit_open(model, open_window_samples(inside, outside, solar, ac_off, windows, None))
+    assert model.open_wind_per_h == 0.0
+    assert abs(model.open_loss_per_h - 0.3) < 0.05
+
+
+def test_too_little_open_window_history_learns_nothing():
+    inside, outside, solar, ac_off, windows, wind = windowed_days(days=10)
+    model = fit(warmup_samples(inside, outside, solar, ac_off, windows))
+    fit_open(model, open_window_samples(inside, outside, solar, ac_off, windows, wind)[:10])
+    assert model.open_samples == 10
+    assert model.open_loss_per_h is None and not model.open_reliable
+    assert model.loss(windows_open=True, wind_kmh=20) == model.loss_per_h
+
+
+def test_no_windows_configured_gives_no_open_samples():
+    inside, outside, solar, ac_off, _, wind = windowed_days(days=2)
+    assert open_window_samples(inside, outside, solar, ac_off, None, wind) == []
+
+
+OPEN_MODEL = HouseModel(
+    loss_per_h=0.15,
+    sun_per_h=0.2,
+    offset_per_h=0.0,
+    samples=100,
+    r2=0.8,
+    rmse=0.2,
+    days=14,
+    open_loss_per_h=0.3,
+    open_wind_per_h=0.02,
+    open_samples=60,
+    open_r2=0.7,
+)
+
+
+def test_open_windows_follow_outside_faster_and_faster_in_a_breeze():
+    shut = OPEN_MODEL.drift(22.0, 36.0, 0.0)
+    still = OPEN_MODEL.drift(22.0, 36.0, 0.0, windows_open=True, wind_kmh=0)
+    breezy = OPEN_MODEL.drift(22.0, 36.0, 0.0, windows_open=True, wind_kmh=30)
+    assert shut < still < breezy  # hot outside: open windows heat the house faster
+    cool_breezy = OPEN_MODEL.drift(24.0, 16.0, 0.0, windows_open=True, wind_kmh=30)
+    assert cool_breezy < OPEN_MODEL.drift(24.0, 16.0, 0.0) < 0  # cool outside: they cool it faster
+
+
+def test_untrusted_open_window_fit_is_not_used():
+    weak = HouseModel(**{**OPEN_MODEL.__dict__, "open_r2": 0.1})
+    assert not weak.open_reliable
+    assert weak.drift(22.0, 36.0, 0.0, windows_open=True, wind_kmh=30) == weak.drift(22.0, 36.0, 0.0)
+    shut_weak = HouseModel(**{**OPEN_MODEL.__dict__, "r2": 0.1})
+    assert not shut_weak.open_reliable  # needs the shut-house fit to be good too
+
+
+def test_open_window_loss_never_drops_below_the_shut_house():
+    odd = HouseModel(**{**OPEN_MODEL.__dict__, "open_loss_per_h": -0.5})
+    assert odd.loss(windows_open=True, wind_kmh=0) == odd.loss_per_h
+
+
+def test_predict_with_windows_open():
+    shut = predict(OPEN_MODEL, 22.0, 0, 2 * HOUR, lambda t: 36.0, lambda t: 0.0)
+    opened = predict(
+        OPEN_MODEL, 22.0, 0, 2 * HOUR, lambda t: 36.0, lambda t: 0.0, windows_open=True, wind_at=lambda t: 20.0
+    )
+    assert opened[-1][1] > shut[-1][1]
+
+
+def test_saved_model_without_open_window_fields_still_loads():
+    old = {k: v for k, v in MODEL.as_dict().items() if not k.startswith("open")}
+    loaded = HouseModel.from_dict(old)
+    assert loaded == MODEL and loaded.open_loss_per_h is None
+    assert HouseModel.from_dict(OPEN_MODEL.as_dict()) == OPEN_MODEL
+    assert OPEN_MODEL.as_dict()["open_reliable"] is True

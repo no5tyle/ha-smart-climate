@@ -62,6 +62,17 @@ def temperature_c(state: str | None, unit: str | None) -> float | None:
     return value
 
 
+_WIND_TO_KMH = {"km/h": 1.0, "kph": 1.0, "m/s": 3.6, "mph": 1.609344, "kn": 1.852, "kt": 1.852, "ft/s": 1.09728}
+
+
+def wind_kmh(value: object, unit: str | None) -> float | None:
+    """A wind speed in km/h. Unknown units are assumed km/h."""
+    speed = to_float(value)
+    if speed is None:
+        return None
+    return round(speed * _WIND_TO_KMH.get((unit or "km/h").strip().lower(), 1.0), 1)
+
+
 def is_on(state: str | None) -> bool:
     """Whether a binary sensor, switch, input boolean or group is on (or open)."""
     return str(state).lower() in ("on", "open", "true", "home")

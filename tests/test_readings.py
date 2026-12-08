@@ -4,7 +4,16 @@ from datetime import UTC, datetime
 
 import pytest
 
-from readings import forecast_high_for_today, is_on, power_kw, price_ahead, price_per_kwh, temperature_c, to_float
+from readings import (
+    forecast_high_for_today,
+    is_on,
+    power_kw,
+    price_ahead,
+    price_per_kwh,
+    temperature_c,
+    to_float,
+    wind_kmh,
+)
 
 
 @pytest.mark.parametrize("state", ["unavailable", "unknown", None, "", "abc", "None"])
@@ -160,3 +169,11 @@ def test_2026_12_06_stale_ac_meter_ignored():
     assert is_stale(now - timedelta(hours=15), now, 30)
     assert is_stale(None, now, 30)
     assert not is_stale(now - timedelta(minutes=2), now, 30)
+
+
+@pytest.mark.parametrize(
+    ("value", "unit", "expected"),
+    [(8.6, "km/h", 8.6), (5, "m/s", 18.0), ("10", "mph", 16.1), (10, None, 10.0), (None, "km/h", None)],
+)
+def test_wind_kmh(value, unit, expected):
+    assert wind_kmh(value, unit) == expected
