@@ -21,14 +21,14 @@ rule that applies wins:
 |---|-----------|----------|
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
-| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening. Skipped when the house is already at or below the bottom of the range and not heating (the AC would only run its fan) |
+| 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening. Skipped when the house is already at or below the bottom of the range and not heating (the AC would only run its fan), and never cools on a cool day |
 | 4 | A window is open | Switch off what Smart Climate started |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
-| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season. A pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops, so flickering curtailment doesn't flip it between pre-cooling and comfort |
+| 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in, and not on a cool day | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season. A pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops, so flickering curtailment doesn't flip it between pre-cooling and comfort |
 | 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
 | 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
-| 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (the battery powering the house, not just exporting, or peak price): only cool once above the range, just back inside it, then stop |
+| 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (the battery powering the house, not just exporting, or peak price) or a cool day: only cool once above the range, just back inside it, then stop |
 | 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 12 | Comfortable | Switch off what Smart Climate started |
 
@@ -43,6 +43,13 @@ is clearly coming back. Both numbers are adjustable.
 The idea: store cool in the house while power is cheap, then coast through the
 evening on the cool house instead of the battery. At peak price with a low battery
 the range also widens by 1 °C each way.
+
+### Cool days
+
+On a **cool day** (today's forecast high below 24 °C, the `cool_day_c` setting) the
+house doesn't need storing cool and cheap or paid power would only make it cold. So
+Smart Climate doesn't pre-cool or cool for being paid, and only cools once the house
+is above the comfort range, back to just inside it.
 
 ### Heating guard rails
 
@@ -67,7 +74,7 @@ air conditioner is required; each extra entity enables more rules:
 | Price forecast | Pre-cooling before expensive periods (a sensor with a `forecasts` list, e.g. Amber's General Forecast) |
 | Windows | Stops runs it started when a window opens; warns when the AC runs with one open |
 | Night mode switches | Night range; never starts the AC at night |
-| Weather | Today's forecast high (hot days, heating season) and outdoor temperature |
+| Weather | Today's forecast high (hot days, cool days, heating season) and outdoor temperature |
 | Notify service | Phone notifications |
 
 It creates one device with:

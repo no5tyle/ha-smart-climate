@@ -154,7 +154,7 @@ def build_slots(
 
 
 def _kind(decision: Decision) -> Kind:
-    coasting = bool(decision.details.get("coasting"))
+    coasting = bool(decision.details.get("coasting") or decision.details.get("cool_day"))
     match decision.rule:
         case Rule.PAID_TO_IMPORT:
             return Kind.BLAST
@@ -195,6 +195,8 @@ def _reason(kind: Kind, slot: Slot, d: Decision, ahead: tuple[float, datetime] |
         case Kind.HOLD:
             return f"Hold {target:g} °C if the house warms up"
         case Kind.COAST:
+            if d.details.get("cool_day") and not d.details.get("coasting"):
+                return f"Cool day: only cool above {high:g} °C"
             return f"Dear power: coast, only cool above {high:g} °C"
         case Kind.SPIKE:
             return "Price spike: fan only, don't start the AC"

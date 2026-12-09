@@ -51,6 +51,7 @@ NUMBER_SETTINGS: dict[str, tuple[float, float, float, str, str]] = {
     "night_target_c": (16, 30, 0.5, "°C", "mdi:thermostat"),
     "spike_price": (0.1, 5, 0.05, "$/kWh", "mdi:cash-alert"),
     "surplus_kw": (0.5, 15, 0.5, "kW", "mdi:solar-power"),
+    "cool_day_c": (10, 40, 0.5, "°C", "mdi:weather-cloudy"),
     "heat_season_max_c": (5, 30, 0.5, "°C", "mdi:sun-snowflake-variant"),
     "no_heat_above_outdoor_c": (5, 35, 0.5, "°C", "mdi:thermometer-off"),
     "cheap_price": (-1, 1, 0.01, "$/kWh", "mdi:cash-check"),

@@ -114,9 +114,10 @@ def test_paid_to_import_heats_to_middle_on_a_cold_day():
     assert (d.mode, d.setpoint_c) == (HvacMode.HEAT, 23.0)
 
 
-def test_paid_to_import_cools_on_a_cold_day_when_already_warm():
+def test_paid_to_import_does_not_cool_on_a_cold_day():
+    # Simon, 9 Dec 2026: don't run the AC on cool days, it gets too cold.
     d = heat(import_price=-0.1, export_price=-0.05, grid_kw=1, indoor_c=23.5, forecast_high_c=14)
-    assert d.mode == HvacMode.COOL
+    assert d.action != Action.RUN
 
 
 # --- Windows ---------------------------------------------------------------------
@@ -682,9 +683,7 @@ def test_2026_12_07_no_paid_cooling_when_already_cold():
 
 
 def test_paid_cooling_still_runs_once_above_the_bottom_of_the_range():
-    d = run(
-        SIMON, import_price=-0.03, export_price=-0.12, grid_kw=0.5, indoor_c=19.6, outdoor_c=17.6, forecast_high_c=18.5
-    )
+    d = run(SIMON, import_price=-0.03, export_price=-0.12, grid_kw=0.5, indoor_c=19.6, outdoor_c=22, forecast_high_c=27)
     assert (d.rule, d.mode, d.setpoint_c) == (Rule.PAID_TO_IMPORT, HvacMode.COOL, 19.0)
 
 
@@ -699,3 +698,51 @@ def test_paid_heating_still_runs_when_cold_in_heating_season():
         forecast_high_c=16,
     )
     assert (d.rule, d.mode) == (Rule.PAID_TO_IMPORT, HvacMode.HEAT)
+
+
+# --- Cool days (Simon, 9 Dec 2026: don't run the AC on cool days, it gets too cold) ---
+
+COOL_DAY_9_DEC = dict(
+    indoor_c=21.3,
+    outdoor_c=16.7,
+    forecast_high_c=18.1,
+    solar_kw=5.1,
+    battery_pct=97,
+    grid_kw=0.0,
+)
+
+
+def test_2026_12_09_paid_to_import_on_a_cool_day_does_not_start_the_ac():
+    """10:45: one 5-minute price of -7.1 c started the AC on an 18 °C day, house at 21.3 °C."""
+    d = run(SIMON, import_price=0.043, import_price_now=-0.071, export_price=-0.167, **COOL_DAY_9_DEC)
+    assert d.action == Action.NONE
+    assert d.details["cool_day"]
+
+
+def test_2026_12_09_cool_day_stops_our_run_instead_of_cooling_to_comfort():
+    """10:57: after the paid run, it carried on "Cooling to comfort" at 21.3 °C."""
+    d = run(
+        SIMON,
+        import_price=0.08,
+        export_price=-0.03,
+        hvac_mode=HvacMode.COOL,
+        owns_ac=True,
+        run_minutes=30,
+        **{**COOL_DAY_9_DEC, "outdoor_c": 19.5},
+    )
+    assert d.action == Action.OFF
+
+
+def test_2026_12_09_cool_day_no_spare_solar_pre_cool():
+    d = run(SIMON, import_price=0.08, export_price=-0.03, **{**COOL_DAY_9_DEC, "indoor_c": 23, "outdoor_c": 23.5})
+    assert d.action == Action.NONE
+
+
+def test_cool_day_still_cools_a_house_above_the_range():
+    d = run(SIMON, import_price=0.08, export_price=-0.03, **{**COOL_DAY_9_DEC, "indoor_c": 25.5, "outdoor_c": 17.5})
+    assert (d.action, d.mode, d.setpoint_c) == (Action.RUN, HvacMode.COOL, 23.0)
+
+
+def test_warm_day_is_not_a_cool_day():
+    d = run(SIMON, import_price=-0.05, export_price=-0.1, grid_kw=0.5, indoor_c=22, outdoor_c=25, forecast_high_c=26)
+    assert d.rule == Rule.PAID_TO_IMPORT

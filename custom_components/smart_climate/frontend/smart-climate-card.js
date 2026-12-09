@@ -305,6 +305,7 @@ class SmartClimateCard extends HTMLElement {
     const reason = this._hass.states[this._ids().reason]?.state || d.reason || '';
     const factors = [
       [`Hot day${i.forecast_high_c != null ? ` (${i.forecast_high_c}°)` : ''}`, d.hot_day, `Forecast high ${s.hot_day_c}° or more`],
+      [`Cool day${i.forecast_high_c != null ? ` (${i.forecast_high_c}°)` : ''}`, d.cool_day, `Forecast high below ${s.cool_day_c}°: only cool above the range`],
       ['Curtailed', i.curtailed, 'Solar is being curtailed: the AC runs on power that would be thrown away'],
       ['Spare solar', d.spare_solar, 'Exporting a surplus with a full battery, or exporting costs money'],
       ['Cheap power', d.cheap, `Spare solar, or grid at ${cents(s.cheap_price, 0)} or less without draining the battery`],

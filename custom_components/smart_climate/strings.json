@@ -204,6 +204,9 @@
       "surplus_kw": {
         "name": "Solar surplus"
       },
+      "cool_day_c": {
+        "name": "Cool day when forecast high below"
+      },
       "heat_season_max_c": {
         "name": "Heat only when forecast high below"
       },

@@ -10,18 +10,21 @@ Rules are evaluated in priority order; the first that applies wins:
 2. Night and the AC is off              -> leave it off (never start it at night).
 3. Paid to import                        -> run hard: cool to the bottom of the range,
                                             or (heating, if enabled) heat to the middle.
+                                            No cooling on a cool day.
                                             Allowed with windows open and in the evening.
 4. A window is open                      -> switch off what we started.
 5. Price spike                           -> fan only, unless far outside the range.
 6. After the evening off time            -> switch off what we started; don't start.
 7. Cheap power (spare solar, or cheap grid without draining the battery),
-   once it's warmer outside than in      -> pre-cool to the bottom of the range, sooner
+   once it's warmer outside than in,
+   not on a cool day                     -> pre-cool to the bottom of the range, sooner
                                             when the price forecast shows an expensive
                                             period coming (or pre-heat, if enabled).
 8. Cooler outside than in                -> switch off what we started: open up instead.
 9. Night and the AC is cooling           -> cool to the night target.
 10. Too warm (1 °C above the target)     -> cool to the target and hold it.
-                                            Coasting (on battery or at peak price):
+                                            Coasting (on battery or at peak price)
+                                            or a cool day (forecast high below 24 °C):
                                             only cool when above the range, just back
                                             inside it, then stop.
 11. Too cold (heating, if enabled)       -> heat to just inside the range, then stop.
@@ -103,6 +106,7 @@ class Settings:
     battery_low_pct: float = 30.0
     heating_enabled: bool = False  # cooling-first: never heat unless switched on
     hot_day_c: float = 30.0  # forecast high that makes pre-cooling worthwhile
+    cool_day_c: float = 24.0  # forecast high below this is a cool day: cool only above the range
     heat_season_max_c: float = 20.0  # forecast high at or below which heating is allowed
     no_heat_above_outdoor_c: float = 22.0  # never heat while it is this warm outside
     hysteresis_c: float = 1.0
@@ -254,6 +258,9 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     high_e = high + 1 if stretched else high
 
     hot_day = i.forecast_high_c is not None and i.forecast_high_c >= s.hot_day_c
+    # Cool day: no cheap-power or paid cooling (it only makes the house cold), and comfort
+    # cooling only once the house is above the range.
+    cool_day = i.forecast_high_c is not None and i.forecast_high_c < s.cool_day_c
     heat_allowed = (
         s.heating_enabled
         and i.forecast_high_c is not None
@@ -284,6 +291,7 @@ def _decide(i: Inputs, s: Settings) -> Decision:
         "effective_range": [low_e, high_e],
         "heat_allowed": heat_allowed,
         "hot_day": hot_day,
+        "cool_day": cool_day,
         "stretched": stretched,
         "spare_solar": spare,
         "cheap": cheap,
@@ -318,7 +326,7 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     paid = i.import_price if i.import_price_now is None else i.import_price_now
     # Not when the house is already at or below the bottom of the range: in cool mode the
     # AC has nothing to do, and it would only run its fan.
-    if paid < 0 and (i.grid_kw > 0.05 or i.export_price <= 0) and (wants_heat or t > low):
+    if paid < 0 and (i.grid_kw > 0.05 or i.export_price <= 0) and (wants_heat or (t > low and not cool_day)):
         price = f"{_fmt(round(paid * 100, 1))} c/kWh"
         suffix = ", windows open" if i.window_open else ""
         if wants_heat:
@@ -358,6 +366,7 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     if (
         not cheap
         and not i.night
+        and not cool_day
         and warming
         and cooling_ours_now
         and i.store_cool_minutes_ago is not None
@@ -382,8 +391,8 @@ def _decide(i: Inputs, s: Settings) -> Decision:
             source = f"spare solar ({_fmt(round(exporting_kw, 1))} kW export)"
         else:
             source = f"cheap power ({_fmt(round(i.import_price * 100, 1))} c/kWh)"
-        if not warming:
-            pass  # cooling waits until it's warmer outside; pre-heating below is unaffected
+        if not warming or cool_day:
+            pass  # no storing cool on a cool day, or before it's warmer outside; pre-heating is unaffected
         elif expensive_ahead and (hot_day or t >= mid) and t > low + 0.5:
             ahead = f"{_fmt(round(i.price_ahead_max * 100))} c/kWh" + (
                 f" at {i.price_ahead_at}" if i.price_ahead_at else ""
@@ -413,13 +422,15 @@ def _decide(i: Inputs, s: Settings) -> Decision:
     cooling_ours = i.owns_ac and i.hvac_mode == HvacMode.COOL
 
     # 10. Too warm.
-    if coasting:
-        # Solar has faded (or power is dear): only cool when above the range, just back inside it.
-        why = "on battery" if on_battery else "peak price"
+    if coasting or cool_day:
+        # Solar has faded, power is dear, or it's a cool day: only cool when above the range,
+        # just back inside it.
+        why = "on battery" if on_battery else "peak price" if coasting else "cool day"
         if t > high_e or (cooling_ours and t > high_e - s.hysteresis_c):
             return run(Rule.COOLING, f"Cooling just enough ({why}){note}", HvacMode.COOL, high_e - s.hysteresis_c)
         if cooling_ours:
-            return Decision(Action.OFF, Rule.COASTING, f"Coasting ({why}) at {_fmt(t)} °C", details=details)
+            reason = f"Coasting ({why}) at {_fmt(t)} °C" if coasting else f"Cool day: not cooling at {_fmt(t)} °C"
+            return Decision(Action.OFF, Rule.COASTING, reason, details=details)
     elif t > min(target + s.hysteresis_c, high_e) or (cooling_ours and t > target - s.hysteresis_c):
         # Cool to the target and let the AC's thermostat hold it. A run that pre-cooled
         # below the target stops once the house is a degree under it, and drifts back up.
