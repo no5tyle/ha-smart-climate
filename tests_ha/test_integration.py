@@ -60,6 +60,28 @@ async def test_regression_2026_12_05_paid_to_import_on_mild_day_cools(hass: Home
     assert "paid to import" in services["notify"][-1].data["message"]
 
 
+async def test_2026_12_09_paid_notice_quotes_the_price_it_acted_on(hass: HomeAssistant, services, freezer):
+    """One 5-minute price went to -7.1 c after half an hour near +4.5 c. The AC started
+    (correctly) but the notice quoted the half-hour average: "4.3 c/kWh, so you're paid".
+    Simon's day minimum is 19 °C and the house was 21.3 °C; the test defaults use 21 °C."""
+    set_ac(hass, temp=22.3)
+    set_house(hass, price=0.047, feed_in=-0.06, solar_kw=5.0, battery=97)
+    await setup_entry(hass, enabled=True)
+    freezer.tick(timedelta(minutes=25))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert not services["notify"]
+    hass.states.async_set("sensor.import_price", "-0.071438", {"unit_of_measurement": "$/kWh"})
+    hass.states.async_set("sensor.export_price", "-0.1674576", {"unit_of_measurement": "$/kWh"})
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+    await hass.async_block_till_done()
+    assert services["set_hvac_mode"], hass.states.get(REASON).state
+    assert services["set_hvac_mode"][-1].data["hvac_mode"] == "cool"
+    message = services["notify"][-1].data["message"]
+    assert "-7.1 c/kWh" in message, message
+
+
 async def test_own_change_does_not_pause(hass: HomeAssistant, services):
     set_ac(hass, temp=26.2)
     set_house(hass)

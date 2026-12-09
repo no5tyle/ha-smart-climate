@@ -896,8 +896,10 @@ class SmartClimateController:
 
     async def _async_notify_decision(self, d: Decision, i: Inputs) -> None:
         if d.rule == Rule.PAID_TO_IMPORT and d.action == Action.RUN:
+            # Quote the 5-minute price the rule acted on, not the half-hour average.
+            paid = i.import_price if i.import_price_now is None else i.import_price_now
             message = (
-                f"Power is {i.import_price * 100:.1f} c/kWh, so you're paid to import: running the AC "
+                f"Power is {paid * 100:.1f} c/kWh, so you're paid to import: running the AC "
                 f"({d.mode} to {d.setpoint_c:g} °C){' even though windows are open' if i.window_open else ''}."
             )
         elif d.rule.value in NOTIFY_RULES:
