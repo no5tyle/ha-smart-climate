@@ -155,6 +155,20 @@ and follows Home Assistant's light or dark theme. It has four parts:
   now, dashed planned.
 - **Planned windows** and the **House model**.
 
+For a full page like PowerSync's dashboard, put the card alone in a **panel** view with
+`layout: board`. It then fills the page with PowerSync's background and lanes and adds
+native controls: the AC (setpoint, mode, fan), zone dampers and a fan-only entity if you
+list them, Smart Climate's switches and evening off time, and steppers for the comfort
+range and thresholds.
+
+```yaml
+type: custom:smart-climate-card
+entity: sensor.smart_climate_<name>_plan
+layout: board
+zones: [cover.living, cover.master]   # optional
+fan: fan.ac_fan                       # optional
+```
+
 ## The house model
 
 Every night (and two minutes after start) Smart Climate fits a small model of the house

@@ -14,6 +14,16 @@
  *   type: custom:smart-climate-card
  *   entity: sensor.smart_climate_<name>_plan
  *   hours_back: 12        # history shown before now (default 12)
+ *
+ * As a full page, like PowerSync's dashboard (use it in a panel view), with
+ * the AC, zone and Smart Climate controls drawn natively:
+ *
+ *   type: custom:smart-climate-card
+ *   entity: sensor.smart_climate_<name>_plan
+ *   layout: board
+ *   zones:                # optional damper covers, front to back
+ *     - cover.living
+ *   fan: fan.ac_fan       # optional fan-only entity
  */
 
 // Plan kinds, coloured with PowerSync's palette tokens.
@@ -68,6 +78,7 @@ const DARK_TOKENS = `
   --tint-green: #00e68a12; --tint-amber: #f59e0b14; --tint-red: #ff4d6a14; --tint-cyan: #00d4ff12;
   --shadow: 0 1px 3px #0000004d, 0 0 0 1px #3b82f60f;
   --pop: #121a31; --pop-shadow: 0 18px 50px #00000080, 0 2px 8px #00000060;
+  --bg-image: radial-gradient(120% 60% at 50% 0%, #3b82f608 0%, transparent 70%), linear-gradient(#060a14, #080d1a);
   color-scheme: dark;`;
 const LIGHT_TOKENS = `
   --bg: #f4f7fb; --bg-2: #edf2f8; --card: #ffffff; --card-hi: #e8eef7;
@@ -78,6 +89,7 @@ const LIGHT_TOKENS = `
   --tint-green: #00b86b14; --tint-amber: #ef930014; --tint-red: #ff315812; --tint-cyan: #009dcc12;
   --shadow: 0 1px 4px #1e325014, 0 0 0 1px #334c700a;
   --pop: #ffffff; --pop-shadow: 0 18px 50px #17243a2e, 0 2px 8px #17243a1a;
+  --bg-image: linear-gradient(#f4f7fb, #eaf0f8);
   color-scheme: light;`;
 
 // The same tokens as plain values, for SVG attributes: no computed-style lookups.
@@ -140,6 +152,10 @@ class SmartClimateCard extends HTMLElement {
     this._historyLoading = false;
     this._signature = '';
     this._renderQueued = false;
+    this._pending = {}; // entity_id -> { v, at }: values sent but not yet reported back
+    this.shadowRoot.addEventListener('click', (e) => this._onClick(e));
+    this.shadowRoot.addEventListener('change', (e) => this._onChange(e));
+    this.shadowRoot.addEventListener('input', (e) => this._onInput(e));
   }
 
   static getStubConfig(hass) {
@@ -161,7 +177,7 @@ class SmartClimateCard extends HTMLElement {
     if (this.getAttribute('data-theme') !== theme) this.setAttribute('data-theme', theme);
     const ids = this._ids();
     const sig = ids
-      ? [ids.plan, ids.reason, ids.control, this._snapshot()?.entities?.climate]
+      ? [ids.plan, ids.reason, ids.control, this._snapshot()?.entities?.climate, ...(this._board() ? this._watchIds() : [])]
           .map((id) => hass.states[id]?.last_updated)
           .join('|') + theme
       : '';
@@ -178,6 +194,10 @@ class SmartClimateCard extends HTMLElement {
 
   getGridOptions() {
     return { columns: 'full', min_columns: 6 };
+  }
+
+  _board() {
+    return this._config?.layout === 'board';
   }
 
   connectedCallback() {
@@ -333,7 +353,9 @@ class SmartClimateCard extends HTMLElement {
     const slots = (plan.slots || []).map((s) => ({ ...s, startD: new Date(s.start), endD: new Date(s.end) }));
     const updated = plan.generated_at ? this._fmtTime(new Date(plan.generated_at)) : null;
 
-    this.shadowRoot.innerHTML = `
+    if (this._board()) {
+      this._renderBoard(snap, windows, updated);
+    } else this.shadowRoot.innerHTML = `
       <style>${this._css()}</style>
       <ha-card>
         <div class="wrap">
@@ -363,6 +385,345 @@ class SmartClimateCard extends HTMLElement {
       // Say why on the card rather than leaving a blank space.
       console.error('Smart Climate card: chart failed', err);
       chart.innerHTML = `<p class="empty">The chart couldn’t be drawn: ${esc(err?.message || err)}</p>`;
+    }
+  }
+
+  // ---------------------------------------------------------------- board
+
+  // Smart Climate's own entities, found by translation key on the plan
+  // sensor's device, with the usual entity IDs as a fallback.
+  _ents() {
+    const hass = this._hass;
+    const base = this._config.entity.replace(/^sensor\./, '').replace(/_plan$/, '');
+    const reg = hass.entities || {};
+    const device = reg[this._config.entity]?.device_id;
+    const byKey = {};
+    for (const e of Object.values(reg)) {
+      if (e.platform === 'smart_climate' && e.translation_key && (!device || e.device_id === device)) byKey[e.translation_key] = e.entity_id;
+    }
+    const guess = {
+      control: `switch.${base}_control`,
+      heating: `switch.${base}_heating`,
+      evening_off: `switch.${base}_evening_off`,
+      off_time: `time.${base}_evening_off_time`,
+      resume: `button.${base}_resume_now`,
+      paused_until: `sensor.${base}_paused_until`,
+      day_target_c: `number.${base}_day_target`,
+      night_target_c: `number.${base}_night_target`,
+      day_min_c: `number.${base}_day_minimum`,
+      day_max_c: `number.${base}_day_maximum`,
+      night_min_c: `number.${base}_night_minimum`,
+      night_max_c: `number.${base}_night_maximum`,
+      cheap_price: `number.${base}_cheap_price`,
+      spike_price: `number.${base}_spike_price`,
+      lookahead_h: `number.${base}_look_ahead_for_expensive_prices`,
+      surplus_kw: `number.${base}_solar_surplus`,
+      cooler_outside_c: `number.${base}_cooler_outside_by`,
+      cool_day_c: `number.${base}_cool_day_when_forecast_high_below`,
+      runaway_over_c: `number.${base}_running_away_above_setpoint_by`,
+      runaway_minutes: `number.${base}_running_away_after`,
+      heat_season_max_c: `number.${base}_heat_only_when_forecast_high_below`,
+      no_heat_above_outdoor_c: `number.${base}_no_heating_when_outside_above`,
+    };
+    const out = {};
+    for (const [key, id] of Object.entries(guess)) out[key] = byKey[key] || (hass.states[id] ? id : null);
+    return out;
+  }
+
+  _watchIds() {
+    const e = this._ents();
+    return [...Object.values(e), ...(this._config.zones || []), this._config.fan].filter(Boolean);
+  }
+
+  _lanes() {
+    const w = this.getBoundingClientRect().width || 1200;
+    return w >= 1180 ? 3 : w >= 760 ? 2 : 1;
+  }
+
+  _renderBoard(snap, windows, updated) {
+    const cards = {
+      ac: this._acCard(snap),
+      zones: this._zonesCard(),
+      sc: this._scCard(snap),
+      comfort: this._comfortCard(),
+      thresholds: this._thresholdsCard(),
+      windows: `
+        <section class="card">
+          <div class="card-h"><h2>Planned windows</h2><span class="meta">From the price and weather forecasts</span></div>
+          <div class="windows">${windows.map((w) => this._window(w)).join('') || '<p class="empty">No price forecast yet.</p>'}</div>
+          <p class="hint">Each window's rule assumes a warm house; the predicted inside temperature comes from the house model. Live decisions use the real temperature and battery.</p>
+        </section>`,
+      house: this._houseModel(snap),
+    };
+    const layout = {
+      3: [['ac', 'zones', 'house'], ['sc', 'comfort', 'thresholds'], ['windows']],
+      2: [['ac', 'zones', 'sc', 'comfort'], ['windows', 'thresholds', 'house']],
+      1: [['ac', 'sc', 'windows', 'zones', 'comfort', 'thresholds', 'house']],
+    }[this._lanes()];
+    this.shadowRoot.innerHTML = `
+      <style>${this._css()}</style>
+      <ha-card class="board">
+        <div class="wrap">
+          <section class="card">
+            <div class="card-h"><h2>Smart Climate</h2>${updated ? `<span class="meta">Updated <span class="num">${esc(updated)}</span></span>` : ''}</div>
+            ${this._now(snap, windows)}
+          </section>
+          <section class="card">
+            <div class="card-h"><h2>Plan</h2><span class="meta">Last ${esc(this._config.hours_back)} h and the forecast ahead</span></div>
+            <div class="legend">${this._legend(windows)}</div>
+            <div class="chart" id="chart"></div>
+          </section>
+          <div class="lanes" style="--lanes:${layout.length}">
+            ${layout.map((lane) => `<div class="lane">${lane.map((k) => cards[k]).join('')}</div>`).join('')}
+          </div>
+        </div>
+      </ha-card>`;
+  }
+
+  // Value shown for an entity: a pending (just sent) value wins for 8 s.
+  _val(id) {
+    const p = this._pending[id];
+    if (p && Date.now() - p.at < 8000) return p.v;
+    delete this._pending[id];
+    return this._hass.states[id]?.state;
+  }
+
+  _pv(key) {
+    const p = this._pending[key];
+    return p && Date.now() - p.at < 8000 ? p.v : undefined;
+  }
+
+  _row(label, hint, control) {
+    return `<div class="row2"><span class="lab">${esc(label)}${hint ? `<small>${esc(hint)}</small>` : ''}</span>${control}</div>`;
+  }
+
+  _switch(id) {
+    if (!id) return '';
+    const on = this._val(id) === 'on';
+    return `<button class="switch" type="button" role="switch" aria-checked="${on}" data-act="toggle" data-id="${esc(id)}"></button>`;
+  }
+
+  // A stepper for a number entity; $/kWh values are shown in cents.
+  _stepper(id, opts = {}) {
+    const st = this._hass.states[id];
+    if (!st) return '<span class="hint">–</span>';
+    const a = st.attributes || {};
+    const v = num(this._val(id));
+    const unit = a.unit_of_measurement || '';
+    const priced = unit === '$/kWh';
+    const text = v == null ? '–' : priced ? `${Math.round(v * 100)}c` : `${Number.isInteger(v) ? v : v.toFixed(1)}${unit === '°C' ? '°' : unit ? ` ${unit}` : ''}`;
+    const step = opts.step ?? a.step ?? 1;
+    return `<div class="stepper">
+        <button type="button" data-act="step" data-id="${esc(id)}" data-d="-1" ${v != null && v - step < (a.min ?? -Infinity) - 1e-9 ? 'disabled' : ''} aria-label="Lower">−</button>
+        <output class="num">${esc(text)}</output>
+        <button type="button" data-act="step" data-id="${esc(id)}" data-d="1" ${v != null && v + step > (a.max ?? Infinity) + 1e-9 ? 'disabled' : ''} aria-label="Raise">+</button>
+      </div>`;
+  }
+
+  _acCard(snap) {
+    const id = snap.entities?.climate;
+    const st = id && this._hass.states[id];
+    if (!st) return '';
+    const a = st.attributes;
+    const mode = this._val(id);
+    const MODES = { off: 'Off', cool: 'Cool', heat: 'Heat', heat_cool: 'Auto', dry: 'Dry', fan_only: 'Fan' };
+    const modes = Object.keys(MODES).filter((m) => (a.hvac_modes || []).includes(m));
+    const fanNow = this._pv(`${id}#fan`) ?? a.fan_mode;
+    const temp = num(this._pv(`${id}#temp`) ?? a.temperature);
+    const seg = (items, cur, act) =>
+      `<div class="seg" style="--n:${items.length}">${items
+        .map(([v, label]) => `<button type="button" aria-pressed="${v === cur}" data-act="${act}" data-id="${esc(id)}" data-v="${esc(v)}">${esc(label)}</button>`)
+        .join('')}</div>`;
+    const fanItem = (f) => [f, f === 'focus' ? 'Boost' : f.charAt(0).toUpperCase() + f.slice(1)];
+    return `
+      <section class="card">
+        <div class="card-h"><h2>Air conditioning</h2><span class="meta">${esc(a.friendly_name || id)}</span></div>
+        <div class="ac-top">
+          <div class="stat"><span class="k">Inside</span><span class="v num" style="color:var(--purple)">${esc(fix(num(a.current_temperature)))}<small>°C</small></span></div>
+          <div class="field"><span class="lab">Setpoint</span>
+            <div class="stepper big">
+              <button type="button" data-act="temp" data-id="${esc(id)}" data-d="-1" ${mode === 'off' ? 'disabled' : ''} aria-label="Lower">−</button>
+              <output class="num">${temp == null ? '–' : `${temp}°`}</output>
+              <button type="button" data-act="temp" data-id="${esc(id)}" data-d="1" ${mode === 'off' ? 'disabled' : ''} aria-label="Raise">+</button>
+            </div>
+          </div>
+        </div>
+        <div class="field"><span class="lab">Mode</span>${seg(modes.map((m) => [m, MODES[m]]), mode, 'mode')}</div>
+        ${(a.fan_modes || []).length ? `<div class="field"><span class="lab">Fan</span>${seg(a.fan_modes.map(fanItem), fanNow, 'fan')}</div>` : ''}
+        ${snap.owns_ac ? '<p class="hint">Smart Climate set this. A change here pauses it for a while.</p>' : '<p class="hint">A change here pauses Smart Climate for a while.</p>'}
+      </section>`;
+  }
+
+  _zonesCard() {
+    const zones = (this._config.zones || []).filter((z) => this._hass.states[z]);
+    const fan = this._config.fan && this._hass.states[this._config.fan];
+    if (!zones.length && !fan) return '';
+    const rows = zones.map((z) => {
+      const st = this._hass.states[z];
+      const pos = num(this._val(`${z}#pos`) ?? st.attributes.current_position) ?? (st.state === 'open' ? 100 : 0);
+      const name = (st.attributes.friendly_name || z).replace(/\s*damper$/i, '');
+      return `<div class="zone">
+          <div class="row2"><span class="lab">${esc(name)}</span><output class="num">${esc(Math.round(pos))}%</output></div>
+          <input type="range" min="0" max="100" step="5" value="${esc(pos)}" data-act="pos" data-id="${esc(z)}" aria-label="${esc(name)} damper">
+        </div>`;
+    });
+    let fanRow = '';
+    if (fan) {
+      const id = this._config.fan;
+      const on = this._val(id) === 'on';
+      const pct = num(this._pv(`${id}#pct`) ?? fan.attributes.percentage) ?? 0;
+      const speeds = [
+        [33, 'Low'],
+        [67, 'Med'],
+        [100, 'High'],
+      ];
+      const cur = on ? speeds.reduce((a, b) => (Math.abs(b[0] - pct) < Math.abs(a[0] - pct) ? b : a))[0] : null;
+      fanRow = `<div class="zone">
+          ${this._row('Fan only', 'Air moves without cooling', this._switch(id))}
+          <div class="seg" style="--n:3">${speeds
+            .map(([v, l]) => `<button type="button" aria-pressed="${v === cur}" data-act="pct" data-id="${esc(id)}" data-v="${v}">${l}</button>`)
+            .join('')}</div>
+        </div>`;
+    }
+    return `
+      <section class="card">
+        <div class="card-h"><h2>Zones</h2><span class="meta">Damper opening</span></div>
+        <div class="zones">${rows.join('')}${fanRow}</div>
+      </section>`;
+  }
+
+  _scCard(snap) {
+    const e = this._ents();
+    const paused = snap.on_hold && snap.hold_until;
+    const offTime = String(this._val(e.off_time) || '').slice(0, 5);
+    return `
+      <section class="card">
+        <div class="card-h"><h2>Smart Climate controls</h2></div>
+        <div class="switch-list">
+          ${this._row('Smart Climate', snap.enabled ? 'Controls the AC' : 'Show only: plans but sends nothing', this._switch(e.control))}
+          ${paused ? `<div class="callout amber"><b>Paused until ${esc(this._fmtTime(new Date(snap.hold_until), true))}</b><span>The AC was changed by hand.</span></div>
+            ${e.resume ? `<button type="button" class="btn quiet" data-act="press" data-id="${esc(e.resume)}">Resume now</button>` : ''}` : ''}
+          ${this._row('Switch off in the evening', 'AC off until sunrise', this._switch(e.evening_off))}
+          ${e.off_time ? this._row('Off at', '', `<input type="time" class="timing-input clock num" value="${esc(offTime)}" data-act="time" data-id="${esc(e.off_time)}">`) : ''}
+          ${this._row('Allow heating', 'Only on cold days', this._switch(e.heating))}
+        </div>
+      </section>`;
+  }
+
+  _comfortCard() {
+    const e = this._ents();
+    const pair = (label, k) => (e[k] ? this._row(label, '', this._stepper(e[k])) : '');
+    return `
+      <section class="card">
+        <div class="card-h"><h2>Comfort</h2><span class="meta">°C</span></div>
+        <div class="opt-section first"><span class="opt-h">Day</span>
+          ${pair('Target', 'day_target_c')}${pair('Minimum', 'day_min_c')}${pair('Maximum', 'day_max_c')}
+        </div>
+        <div class="opt-section"><span class="opt-h">Night</span>
+          ${pair('Target', 'night_target_c')}${pair('Minimum', 'night_min_c')}${pair('Maximum', 'night_max_c')}
+        </div>
+      </section>`;
+  }
+
+  _thresholdsCard() {
+    const e = this._ents();
+    const row = (label, hint, k) => (e[k] ? this._row(label, hint, this._stepper(e[k])) : '');
+    return `
+      <section class="card">
+        <div class="card-h"><h2>Thresholds</h2></div>
+        <div class="opt-section first"><span class="opt-h">Prices and solar</span>
+          ${row('Cheap price', 'Cool freely at or below', 'cheap_price')}
+          ${row('Spike price', 'Treat as a price spike from', 'spike_price')}
+          ${row('Look ahead', 'For expensive prices', 'lookahead_h')}
+          ${row('Solar surplus', 'Spare solar to use', 'surplus_kw')}
+        </div>
+        <div class="opt-section"><span class="opt-h">Weather</span>
+          ${row('Cooler outside by', 'Open up instead of cooling', 'cooler_outside_c')}
+          ${row('Cool day below', 'Forecast high; no pre-cooling', 'cool_day_c')}
+        </div>
+        <div class="opt-section"><span class="opt-h">Fan boost</span>
+          ${row('When off the setpoint by', '', 'runaway_over_c')}
+          ${row('After', 'Not improving for', 'runaway_minutes')}
+        </div>
+        <div class="opt-section"><span class="opt-h">Heating</span>
+          ${row('Heat only if forecast below', '', 'heat_season_max_c')}
+          ${row('No heat if outside above', '', 'no_heat_above_outdoor_c')}
+        </div>
+      </section>`;
+  }
+
+  // -------------------------------------------------------------- actions
+
+  _send(domain, service, data) {
+    return this._hass.callService(domain, service, data).catch((err) => {
+      console.error('Smart Climate card:', err);
+      this._pending = {};
+      this._scheduleRender();
+    });
+  }
+
+  _hold(key, v) {
+    this._pending[key] = { v, at: Date.now() };
+    this._signature = '';
+    this._scheduleRender();
+  }
+
+  _onClick(e) {
+    const b = e.target.closest?.('[data-act]');
+    if (!b || b.disabled || !this._hass) return;
+    const { act, id } = b.dataset;
+    const st = this._hass.states[id];
+    if (act === 'toggle') {
+      const on = this._val(id) === 'on';
+      this._hold(id, on ? 'off' : 'on');
+      this._send(id.split('.')[0], on ? 'turn_off' : 'turn_on', { entity_id: id });
+    } else if (act === 'step' && st) {
+      const a = st.attributes;
+      const cur = num(this._val(id)) ?? num(st.state) ?? 0;
+      const step = a.step ?? 1;
+      const next = Math.round((cur + Number(b.dataset.d) * step) / step) * step;
+      const v = Math.min(a.max ?? Infinity, Math.max(a.min ?? -Infinity, Number(next.toFixed(4))));
+      this._hold(id, String(v));
+      this._send('number', 'set_value', { entity_id: id, value: v });
+    } else if (act === 'temp' && st) {
+      const a = st.attributes;
+      const step = a.target_temp_step || 0.5;
+      const cur = num(this._pv(`${id}#temp`) ?? a.temperature) ?? 21;
+      const v = Math.min(a.max_temp ?? 35, Math.max(a.min_temp ?? 10, cur + Number(b.dataset.d) * step));
+      this._hold(`${id}#temp`, v);
+      this._send('climate', 'set_temperature', { entity_id: id, temperature: v });
+    } else if (act === 'mode') {
+      this._hold(id, b.dataset.v);
+      this._send('climate', 'set_hvac_mode', { entity_id: id, hvac_mode: b.dataset.v });
+    } else if (act === 'fan') {
+      this._hold(`${id}#fan`, b.dataset.v);
+      this._send('climate', 'set_fan_mode', { entity_id: id, fan_mode: b.dataset.v });
+    } else if (act === 'pct') {
+      this._hold(`${id}#pct`, Number(b.dataset.v));
+      this._hold(id, 'on');
+      this._send('fan', 'set_percentage', { entity_id: id, percentage: Number(b.dataset.v) });
+    } else if (act === 'press') {
+      this._send('button', 'press', { entity_id: id });
+    }
+  }
+
+  _onInput(e) {
+    const el = e.target;
+    if (el?.dataset?.act === 'pos') {
+      const out = el.closest('.zone')?.querySelector('output');
+      if (out) out.textContent = `${el.value}%`;
+    }
+  }
+
+  _onChange(e) {
+    const el = e.target;
+    const { act, id } = el?.dataset || {};
+    if (act === 'pos') {
+      this._hold(`${id}#pos`, Number(el.value));
+      this._send('cover', 'set_cover_position', { entity_id: id, position: Number(el.value) });
+    } else if (act === 'time' && el.value) {
+      this._hold(id, `${el.value}:00`);
+      this._send('time', 'set_value', { entity_id: id, time: `${el.value}:00` });
     }
   }
 
@@ -941,6 +1302,47 @@ class SmartClimateCard extends HTMLElement {
       .kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; font-size: 14px; align-items: baseline; }
       .kv dt { color: var(--fg-2); margin: 0; }
       .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+      /* Full-page board, as PowerSync's */
+      ha-card.board { background: var(--bg); background-image: var(--bg-image); min-height: 100vh; }
+      ha-card.board .wrap { max-width: 1440px; margin: 0 auto; padding: 18px 16px 48px; }
+      .lanes { display: grid; grid-template-columns: repeat(var(--lanes, 3), minmax(0, 1fr)); gap: 16px; align-items: start; }
+      .lane { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+      .stat { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+      .stat .k { font-size: 13px; color: var(--fg-2); }
+      .stat .v { font-size: 26px; font-weight: 500; line-height: 1.15; }
+      .stat .v small { font-size: 13px; color: var(--muted); margin-left: 3px; font-weight: 400; }
+      .ac-top { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; flex-wrap: wrap; }
+      .field { display: flex; flex-direction: column; gap: 8px; }
+      .field > .lab { font-size: 13px; color: var(--fg-2); }
+      .seg { display: grid; grid-template-columns: repeat(var(--n, 3), 1fr); background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r); padding: 3px; gap: 2px; }
+      .seg button { border: 0; background: none; padding: 7px 6px; border-radius: 7px; cursor: pointer; font: inherit; font-size: 13px; color: var(--fg-2); min-width: 0; }
+      .seg button[aria-pressed="true"] { background: var(--cyan); color: var(--on-accent); font-weight: 600; }
+      .seg button:hover:not([aria-pressed="true"]) { color: var(--fg); }
+      .row2 { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+      .row2 .lab { font-size: 14px; min-width: 0; }
+      .row2 .lab small { display: block; color: var(--muted); font-size: 12.5px; }
+      .row2 output { font-family: var(--mono); font-size: 14px; }
+      .stepper { display: inline-flex; align-items: center; border: 1px solid var(--border); border-radius: 8px; overflow: hidden; flex: none; }
+      .stepper button { width: 32px; height: 32px; border: 0; background: var(--bg-2); color: var(--fg); cursor: pointer; font: inherit; font-size: 17px; }
+      .stepper button:disabled { opacity: .35; cursor: default; }
+      .stepper output { min-width: 64px; text-align: center; font-size: 14px; }
+      .stepper.big button { width: 44px; height: 44px; font-size: 20px; }
+      .stepper.big output { min-width: 80px; font-size: 24px; font-weight: 500; }
+      .switch { position: relative; width: 44px; height: 26px; border-radius: 13px; border: 0; background: var(--hold); cursor: pointer; flex: none; transition: background .2s; padding: 0; }
+      .switch::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .2s; }
+      .switch[aria-checked="true"] { background: var(--green); }
+      .switch[aria-checked="true"]::after { transform: translateX(18px); }
+      .switch-list { display: flex; flex-direction: column; gap: 12px; }
+      .opt-section { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid var(--border-subtle); }
+      .opt-section.first { padding-top: 0; border-top: 0; }
+      .opt-h { font-size: 12.5px; font-weight: 600; color: var(--muted); letter-spacing: .04em; text-transform: uppercase; }
+      .zones { display: flex; flex-direction: column; gap: 14px; }
+      .zone { display: flex; flex-direction: column; gap: 6px; }
+      .zone input[type=range] { width: 100%; margin: 0; height: 28px; accent-color: var(--cyan); cursor: pointer; }
+      .timing-input { width: 8.5em; padding: 7px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg-2); color: var(--fg); font: inherit; text-align: center; }
+      .btn { border-radius: var(--r); padding: 10px 12px; font: inherit; font-weight: 600; cursor: pointer; border: 1px solid transparent; font-size: 14px; }
+      .btn.quiet { background: var(--bg-2); border-color: var(--border); color: var(--fg); }
 
       @container (max-width: 900px) {
         .foot-grid { grid-template-columns: minmax(0, 1fr); }
