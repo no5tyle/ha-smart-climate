@@ -433,7 +433,7 @@ def test_cooler_outside_stops_our_run():
 
 
 def test_cooler_outside_does_not_start_the_ac():
-    assert run(outdoor_c=18, indoor_c=25.5).action == Action.NONE
+    assert run(outdoor_c=18, indoor_c=24.5).action == Action.NONE
 
 
 def test_cooler_outside_still_cools_when_very_hot_inside():
@@ -443,6 +443,25 @@ def test_cooler_outside_still_cools_when_very_hot_inside():
 def test_cooler_outside_wins_over_spare_solar():
     d = run(outdoor_c=19, solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=36, indoor_c=24)
     assert d.rule == Rule.COOLER_OUTSIDE
+
+
+def test_2026_12_13_cooler_outside_cools_above_day_max():
+    """09:49: 25 °C inside, 21.9 °C outside, windows shut, day max 23 °C, peak price and a low battery.
+
+    "Cooler outside" switched off a run 16 minutes in, and Simon turned the AC straight
+    back on. It now only holds off while the house is within the day range.
+    """
+    settings = Settings(day_min_c=19, day_max_c=23, day_target_c=21)
+    hot = dict(outdoor_c=21.9, indoor_c=25, import_price=0.39, battery_pct=12, forecast_high_c=33)
+    d = run(settings, **hot, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=16)
+    assert (d.rule, d.mode) == (Rule.COOLING, HvacMode.COOL)
+    d = run(settings, **hot)
+    assert (d.action, d.mode) == (Action.RUN, HvacMode.COOL)
+    # Within the range it still says open up instead.
+    d = run(
+        settings, **{**hot, "indoor_c": 22.5, "outdoor_c": 18}, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=16
+    )
+    assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
 
 
 # --- Pre-cooling waits until it's warmer outside than in ------------------------------------
@@ -746,3 +765,26 @@ def test_cool_day_still_cools_a_house_above_the_range():
 def test_warm_day_is_not_a_cool_day():
     d = run(SIMON, import_price=-0.05, export_price=-0.1, grid_kw=0.5, indoor_c=22, outdoor_c=25, forecast_high_c=26)
     assert d.rule == Rule.PAID_TO_IMPORT
+
+
+PAID_RUN_WINDOWS_OPEN = dict(owns_ac=True, hvac_mode=HvacMode.COOL, window_open=True, import_price=0.02)
+
+
+def test_2026_12_07_paid_run_with_windows_open_keeps_min_run():
+    """14:00-15:55: windows open all afternoon, the 5-minute price flickering around zero.
+
+    Being paid started the AC (allowed with windows open), the next positive price
+    stopped it as "window open", and it ran 5-10 minute bursts with 10-minute rests.
+    A window that was already open when the run started now waits for the minimum run.
+    """
+    d = run(**PAID_RUN_WINDOWS_OPEN, run_minutes=5, window_open_minutes=180)
+    assert (d.action, d.rule) == (Action.NONE, Rule.MIN_RUN)
+    d = run(**PAID_RUN_WINDOWS_OPEN, run_minutes=16, window_open_minutes=180)
+    assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
+
+
+def test_window_opened_during_a_run_still_stops_it_at_once():
+    d = run(**PAID_RUN_WINDOWS_OPEN, run_minutes=5, window_open_minutes=2)
+    assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
+    d = run(**PAID_RUN_WINDOWS_OPEN, run_minutes=5)
+    assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)

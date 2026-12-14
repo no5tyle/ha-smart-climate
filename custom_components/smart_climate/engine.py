@@ -20,7 +20,8 @@ Rules are evaluated in priority order; the first that applies wins:
    not on a cool day                     -> pre-cool to the bottom of the range, sooner
                                             when the price forecast shows an expensive
                                             period coming (or pre-heat, if enabled).
-8. Cooler outside than in                -> switch off what we started: open up instead.
+8. Cooler outside than in, house not
+   above the day maximum                -> switch off what we started: open up instead.
 9. Night and the AC is cooling           -> cool to the night target.
 10. Too warm (1 °C above the target)     -> cool to the target and hold it.
                                             Coasting (on battery or at peak price)
@@ -152,6 +153,7 @@ class Inputs:
     off_minutes: float | None = None  # how long the compressor has been off (None: long enough / unknown)
     import_price_now: float | None = None  # the latest 5-minute price; import_price is smoothed
     store_cool_minutes_ago: float | None = None  # since our run last stored cool on cheap power (None: not lately)
+    window_open_minutes: float | None = None  # how long a window has been open (None: shut or unknown)
 
 
 @dataclass(frozen=True)
@@ -190,6 +192,20 @@ def decide(inputs: Inputs, settings: Settings | None = None) -> Decision:
 STOP_EARLY_RULES = {Rule.WINDOW_OPEN, Rule.EVENING_OFF, Rule.PRICE_SPIKE, Rule.NO_TEMPERATURE}
 
 
+def _window_open_before_run(i: Inputs, d: Decision) -> bool:
+    """The window was already open when our run started (a paid run allowed with windows open).
+
+    Only a window opened during the run cuts it short; otherwise the run gets its minimum
+    time, so a price flickering around zero can't start and stop it every 5 minutes.
+    """
+    return (
+        d.rule == Rule.WINDOW_OPEN
+        and i.window_open_minutes is not None
+        and i.run_minutes is not None
+        and i.window_open_minutes > i.run_minutes
+    )
+
+
 def _min_times(i: Inputs, s: Settings, d: Decision) -> Decision:
     """Stop the AC short-cycling: a run lasts a minimum time, and so does a rest."""
     running = i.hvac_mode not in (HvacMode.OFF, HvacMode.FAN_ONLY)
@@ -200,7 +216,7 @@ def _min_times(i: Inputs, s: Settings, d: Decision) -> Decision:
         and i.owns_ac
         and i.run_minutes is not None
         and i.run_minutes < s.min_run_minutes
-        and d.rule not in STOP_EARLY_RULES
+        and (d.rule not in STOP_EARLY_RULES or _window_open_before_run(i, d))
     ):
         reason = f"Finishing a minimum run ({i.run_minutes:.0f} of {s.min_run_minutes:g} min), then: {d.reason}"
         return Decision(Action.NONE, Rule.MIN_RUN, reason, details={**d.details, "wanted": d.rule.value})
@@ -403,8 +419,9 @@ def _decide(i: Inputs, s: Settings) -> Decision:
         if spare and heat_allowed and t <= mid - 1:
             return run(Rule.SPARE_SOLAR, f"Pre-heating on {source}", HvacMode.HEAT, mid, "high")
 
-    # 8. Cooler outside than in, house neither cold nor too hot: open up instead of running the AC.
-    if i.outdoor_c is not None and i.outdoor_c <= t - s.cooler_outside_c and low < t <= high_e + 1:
+    # 8. Cooler outside than in, house neither cold nor above the day maximum: open up
+    #    instead of running the AC. Above the maximum, cool as usual.
+    if i.outdoor_c is not None and i.outdoor_c <= t - s.cooler_outside_c and low < t <= high:
         return stop_if_ours(Rule.COOLER_OUTSIDE, f"Cooler outside ({_fmt(i.outdoor_c)} °C) than in ({_fmt(t)} °C)")
 
     # 9. Night with the AC already running: let its thermostat hold the range.

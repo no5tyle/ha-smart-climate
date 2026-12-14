@@ -695,12 +695,19 @@ class SmartClimateController:
         if not self.owns_ac or mode != HvacMode.COOL:
             self._store_cool_ts = None
         store_cool_minutes_ago = (now_ts - self._store_cool_ts) / 60 if self._store_cool_ts is not None else None
+        open_windows = [s for s in map(self._state, o.get(CONF_WINDOWS) or []) if s and is_on(s.state)]
+        window_open_minutes = (
+            max((dt_util.utcnow() - s.last_changed).total_seconds() / 60 for s in open_windows)
+            if open_windows
+            else None
+        )
 
         return Inputs(
             curtailed=curtailed,
             off_minutes=off_minutes,
             import_price_now=import_price,
             store_cool_minutes_ago=store_cool_minutes_ago,
+            window_open_minutes=window_open_minutes,
             ac_kw=power_kw(ac_power.state, self._unit(ac_power)) if ac_power else None,
             fan_mode=climate.attributes.get("fan_mode") if climate else None,
             trend_c_per_h=trend_per_hour(self._indoor_samples, now_ts, self.settings.runaway_minutes),

@@ -22,17 +22,17 @@ rule that applies wins:
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
 | 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening. Skipped when the house is already at or below the bottom of the range and not heating (the AC would only run its fan), and never cools on a cool day |
-| 4 | A window is open | Switch off what Smart Climate started |
+| 4 | A window is open | Switch off what Smart Climate started (a run started while a window was already open, i.e. being paid, first finishes its 15-minute minimum) |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
 | 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in, and not on a cool day | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season. A pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops, so flickering curtailment doesn't flip it between pre-cooling and comfort |
-| 8 | Cooler outside than in (by 3 °C), house not cold or very hot | Switch off what Smart Climate started and suggest opening up |
+| 8 | Cooler outside than in (by 3 °C), house not cold and not above the day maximum | Switch off what Smart Climate started and suggest opening up; above the maximum it cools as usual |
 | 9 | Night and the AC is cooling | Cool to the night target (a heating run is left alone unless heating is on) |
 | 10 | Too warm | Normally: once 1 °C over the target, cool to the target and hold it; a pre-cooled house drifts back up to it. Coasting (the battery powering the house, not just exporting, or peak price) or a cool day: only cool once above the range, just back inside it, then stop |
 | 11 | Too cold (heating on, heating season only) | Heat to 1 °C inside the bottom of the range, then stop |
 | 12 | Comfortable | Switch off what Smart Climate started |
 
-**Protecting the compressor.** Once Smart Climate starts the AC it runs for at least 15 minutes, and once the AC stops it stays off for at least 10, so a jumpy price or flickering curtailment can't short-cycle it. Only an open window, the evening off time or a price spike ends a run early. Decisions use a 30-minute average of the import price (being paid to import still acts at once), battery and grid flows averaged over 5 minutes, and curtailment only once it has held for 3 minutes.
+**Protecting the compressor.** Once Smart Climate starts the AC it runs for at least 15 minutes, and once the AC stops it stays off for at least 10, so a jumpy price or flickering curtailment can't short-cycle it. Only a window opened during the run, the evening off time or a price spike ends a run early. Decisions use a 30-minute average of the import price (being paid to import still acts at once), battery and grid flows averaged over 5 minutes, and curtailment only once it has held for 3 minutes.
 
 **Fan speed.** Runs use auto at the setpoint, medium while closing in, and high when
 storing cool on cheap power. Night and coasting cap the fan at medium. If the house is
