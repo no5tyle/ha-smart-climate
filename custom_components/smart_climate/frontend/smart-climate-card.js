@@ -80,6 +80,17 @@ const LIGHT_TOKENS = `
   --pop: #ffffff; --pop-shadow: 0 18px 50px #17243a2e, 0 2px 8px #17243a1a;
   color-scheme: light;`;
 
+// The same tokens as plain values, for SVG attributes: no computed-style lookups.
+const parseTokens = (str) =>
+  Object.fromEntries(
+    str
+      .split(';')
+      .map((part) => part.trim().match(/^(--[\w-]+):\s*(.+)$/))
+      .filter(Boolean)
+      .map((m) => [m[1], m[2].trim()]),
+  );
+const TOKENS = { dark: parseTokens(DARK_TOKENS), light: parseTokens(LIGHT_TOKENS) };
+
 const FONTS_ID = 'power-sync-board-fonts'; // shared with PowerSync, loaded once
 const FONTS_URL =
   'https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=JetBrains+Mono:wght@400;500;600&display=swap';
@@ -170,6 +181,7 @@ class SmartClimateCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this._scheduleRender();
     if (!document.getElementById(FONTS_ID)) {
       const link = document.createElement('link');
       link.id = FONTS_ID;
@@ -299,9 +311,11 @@ class SmartClimateCard extends HTMLElement {
   _scheduleRender() {
     if (this._renderQueued) return;
     this._renderQueued = true;
-    requestAnimationFrame(() => {
+    // A microtask, not requestAnimationFrame: rAF pauses in background tabs
+    // and some app web views (PowerSync's cards do the same).
+    queueMicrotask(() => {
       this._renderQueued = false;
-      this._render();
+      if (this.isConnected) this._render();
     });
   }
 
@@ -342,7 +356,14 @@ class SmartClimateCard extends HTMLElement {
           </div>
         </div>
       </ha-card>`;
-    this._drawChart(this.shadowRoot.getElementById('chart'), snap, slots);
+    const chart = this.shadowRoot.getElementById('chart');
+    try {
+      this._drawChart(chart, snap, slots);
+    } catch (err) {
+      // Say why on the card rather than leaving a blank space.
+      console.error('Smart Climate card: chart failed', err);
+      chart.innerHTML = `<p class="empty">The chart couldn’t be drawn: ${esc(err?.message || err)}</p>`;
+    }
   }
 
   // "Right now": mode pill, headline, lead, live readings and factors.
@@ -504,14 +525,15 @@ class SmartClimateCard extends HTMLElement {
   // --------------------------------------------------------------- chart
 
   _drawChart(host, snap, slots) {
-    const measured = host.clientWidth;
-    if (!measured) {
+    const measured = Math.floor(host.getBoundingClientRect().width || host.clientWidth || this.getBoundingClientRect().width - 38);
+    if (!(measured > 0)) {
       // Not laid out yet: draw once the card has a size.
-      setTimeout(() => this._scheduleRender(), 100);
+      if ((this._waits = (this._waits || 0) + 1) <= 50) setTimeout(() => this._scheduleRender(), 200);
       return;
     }
-    const css = getComputedStyle(this);
-    const col = (name) => css.getPropertyValue(name).trim() || 'currentColor';
+    this._waits = 0;
+    const tokens = TOKENS[this.getAttribute('data-theme') === 'light' ? 'light' : 'dark'];
+    const col = (name) => tokens[name] || 'currentColor';
     const width = Math.max(260, measured);
     const now = new Date();
     const t0 = new Date(now - this._config.hours_back * 3600 * 1000);
