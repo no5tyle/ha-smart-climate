@@ -910,8 +910,10 @@ class SmartClimateCard extends HTMLElement {
     const y0Price = y0Temp + H.temp + H.gap + 14;
     const height = y0Price + H.price + H.axis;
     const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('width', width);
-    svg.setAttribute('height', height);
+    // Drawn at the measured size but scaled to the box, so it can never
+    // spill past the card if the layout settles narrower after drawing.
+    svg.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    svg.setAttribute('preserveAspectRatio', 'xMinYMin meet');
     svg.setAttribute('role', 'img');
     svg.setAttribute('aria-label', 'Smart Climate timeline: plan, temperatures and prices');
     const add = (tag, attrs, parent = svg) => {
@@ -1159,7 +1161,8 @@ class SmartClimateCard extends HTMLElement {
     const fmtT = (v) => (v == null ? '–' : `${Math.round(v * 10) / 10} °C`);
     const show = (evt) => {
       const rect = svg.getBoundingClientRect();
-      const px = Math.min(Math.max(evt.clientX - rect.left, L), L + plotW);
+      const scale = rect.width ? rect.width / width : 1;
+      const px = Math.min(Math.max((evt.clientX - rect.left) / scale, L), L + plotW);
       const t = new Date(+t0 + ((px - L) / plotW) * (t1 - t0));
       const future = t > now;
       const sl = future ? slotAt(t) : null;
@@ -1194,9 +1197,11 @@ class SmartClimateCard extends HTMLElement {
       hair.setAttribute('opacity', 1);
       tip.style.display = 'flex';
       const tw = tip.offsetWidth;
-      tip.style.left = `${Math.min(Math.max(px + 14, 4), width - tw - 4)}px`;
-      if (px + 14 + tw > width) tip.style.left = `${Math.max(4, px - tw - 14)}px`;
-      tip.style.top = `${y0Temp}px`;
+      const sx = px * scale;
+      const box = rect.width || width;
+      tip.style.left = `${Math.min(Math.max(sx + 14, 4), box - tw - 4)}px`;
+      if (sx + 14 + tw > box) tip.style.left = `${Math.max(4, sx - tw - 14)}px`;
+      tip.style.top = `${y0Temp * scale}px`;
     };
     const hide = () => {
       hair.setAttribute('opacity', 0);
@@ -1272,7 +1277,8 @@ class SmartClimateCard extends HTMLElement {
       .legend i.line { height: 2px; border-radius: 1px; }
       .legend .note { color: var(--muted); }
       .chart { position: relative; }
-      .chart svg { display: block; touch-action: pan-y; cursor: crosshair; }
+      .chart { overflow: hidden; }
+      .chart svg { display: block; width: 100%; height: auto; touch-action: pan-y; cursor: crosshair; }
       .chart svg text { font-family: var(--mono); font-size: 10.5px; }
       .chart svg text.lbl { font-family: var(--sans); font-size: 11.5px; }
       .tip { position: absolute; display: none; flex-direction: column; gap: 3px; pointer-events: none; background: var(--pop);
