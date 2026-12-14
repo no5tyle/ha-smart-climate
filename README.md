@@ -143,10 +143,17 @@ entity: sensor.smart_climate_<name>_plan
 hours_back: 12
 ```
 
-It shows status chips, why it's doing what it's doing (the factors that are on), a
-timeline with the plan strip (past rules and planned windows), when the AC ran,
-inside/outside temperatures against the comfort range and target, and import/feed-in
-prices against the cheap, peak and spike thresholds; and the planned windows.
+It is drawn in the PowerSync dashboard's style (same colours, fonts and card layout)
+and follows Home Assistant's light or dark theme. It has four parts:
+
+- **Smart Climate**: whether it's on, show only or paused, what it's doing and why,
+  what the plan does now and next, live readings (inside, target, AC, AC today, import
+  and feed-in prices, solar, battery) and the factors behind the decision.
+- **Plan**: a timeline with the plan strip (past rules and planned windows), when the AC
+  ran, inside/outside temperatures against the comfort range and target, and
+  import/feed-in prices against the cheap, peak and spike thresholds. Solid before
+  now, dashed planned.
+- **Planned windows** and the **House model**.
 
 ## The house model
 

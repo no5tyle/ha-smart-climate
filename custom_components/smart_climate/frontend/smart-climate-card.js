@@ -2,24 +2,30 @@
  * Smart Climate card
  *
  * Explains what Smart Climate is doing now, what it plans for the next day,
- * and what it did over the last hours: status chips, the reasons behind the
- * current decision, planned windows, and a shared timeline with the plan
- * strip, temperatures and prices.
+ * and what it did over the last hours: a "right now" summary with live
+ * readings and the factors behind the decision, a shared timeline with the
+ * plan strip, temperatures and prices, the planned windows and the house
+ * model.
+ *
+ * Drawn in the PowerSync dashboard's skin (same colour tokens, fonts and card
+ * chrome) so the two read as one system. It follows Home Assistant's light or
+ * dark theme.
  *
  *   type: custom:smart-climate-card
  *   entity: sensor.smart_climate_<name>_plan
  *   hours_back: 12        # history shown before now (default 12)
  */
 
+// Plan kinds, coloured with PowerSync's palette tokens.
 const KINDS = {
-  pre_cool: { label: 'Pre-cool', tag: 'PRE-COOL', light: '#257de0', dark: '#338ced' },
-  coast: { label: 'Coast', tag: 'COAST', light: '#f47230', dark: '#e76624' },
-  hold: { label: 'Hold target', tag: 'HOLD', light: '#00b894', dark: '#00a888' },
-  spike: { label: 'Price spike', tag: 'SPIKE', light: '#f2a600', dark: '#d28e05' },
-  blast: { label: 'Paid to use power', tag: 'BLAST', light: '#ee7fac', dark: '#e24d8b' },
-  open_up: { label: 'Cooler outside', tag: 'OPEN UP', light: '#008a17', dark: '#0aac23' },
-  evening: { label: 'Evening off', tag: 'OFF', light: '#9e9e9e', dark: '#6f6f6f' },
-  night: { label: 'Night', tag: 'NIGHT', light: '#bdbdbd', dark: '#555555' },
+  pre_cool: { label: 'Pre-cool', tag: 'Pre-cool', c: '--blue' },
+  coast: { label: 'Coast', tag: 'Coast', c: '--amber' },
+  hold: { label: 'Hold target', tag: 'Hold', c: '--green' },
+  spike: { label: 'Price spike', tag: 'Spike', c: '--red' },
+  blast: { label: 'Paid to use power', tag: 'Paid', c: '--purple' },
+  open_up: { label: 'Cooler outside', tag: 'Open up', c: '--cyan' },
+  evening: { label: 'Evening off', tag: 'Off', c: '--hold', text: '--fg-2' },
+  night: { label: 'Night', tag: 'Night', c: '--twilight', text: '--fg-2' },
 };
 
 // Past rules → the plan kind they correspond to.
@@ -43,12 +49,40 @@ const RULE_KIND = {
   min_off: 'coast',
 };
 
+// Series colours follow PowerSync: home purple, import cyan, export red.
 const SERIES = {
-  inside: { label: 'Inside', light: '#257de0', dark: '#338ced' },
-  outside: { label: 'Outside', light: '#f47230', dark: '#e76624' },
-  import: { label: 'Import', light: '#257de0', dark: '#338ced' },
-  export: { label: 'Feed-in', light: '#f47230', dark: '#e76624' },
+  inside: { label: 'Inside', c: '--purple' },
+  outside: { label: 'Outside', c: '--amber' },
+  setpoint: { label: 'AC setpoint', c: '--fg-2' },
+  import: { label: 'Import', c: '--cyan' },
+  export: { label: 'Feed-in', c: '--red' },
 };
+
+// PowerSync's design tokens (powersync.cc/app), dark and light.
+const DARK_TOKENS = `
+  --bg: #060a14; --bg-2: #0b1120; --card: #0f1629; --card-hi: #141c35;
+  --fg: #e8edf5; --fg-2: #8892a8; --muted: #63708c;
+  --blue: #3b82f6; --cyan: #00d4ff; --green: #00e68a; --yellow: #fbbf24; --red: #ff4d6a; --amber: #f59e0b; --purple: #a78bfa;
+  --past: #ffffff05; --grid-line: #3b82f61a; --hold: #44506e; --twilight: #3b4a7a;
+  --border: #3b82f624; --border-hi: #3b82f647; --border-subtle: #ffffff0f; --on-accent: #0a0e1a;
+  --tint-green: #00e68a12; --tint-amber: #f59e0b14; --tint-red: #ff4d6a14; --tint-cyan: #00d4ff12;
+  --shadow: 0 1px 3px #0000004d, 0 0 0 1px #3b82f60f;
+  --pop: #121a31; --pop-shadow: 0 18px 50px #00000080, 0 2px 8px #00000060;
+  color-scheme: dark;`;
+const LIGHT_TOKENS = `
+  --bg: #f4f7fb; --bg-2: #edf2f8; --card: #ffffff; --card-hi: #e8eef7;
+  --fg: #17243a; --fg-2: #354963; --muted: #485c76;
+  --blue: #2878f0; --cyan: #009dcc; --green: #00b86b; --yellow: #d99a00; --red: #ff3158; --amber: #e08600; --purple: #9455ed;
+  --past: #334c700a; --grid-line: #334c701f; --hold: #b8c4d6; --twilight: #b7c4dc;
+  --border: #334c7038; --border-hi: #334c7066; --border-subtle: #334c701f; --on-accent: #ffffff;
+  --tint-green: #00b86b14; --tint-amber: #ef930014; --tint-red: #ff315812; --tint-cyan: #009dcc12;
+  --shadow: 0 1px 4px #1e325014, 0 0 0 1px #334c700a;
+  --pop: #ffffff; --pop-shadow: 0 18px 50px #17243a2e, 0 2px 8px #17243a1a;
+  color-scheme: light;`;
+
+const FONTS_ID = 'power-sync-board-fonts'; // shared with PowerSync, loaded once
+const FONTS_URL =
+  'https://fonts.googleapis.com/css2?family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,600;9..40,700&family=JetBrains+Mono:wght@400;500;600&display=swap';
 
 const HISTORY_REFRESH_MS = 5 * 60 * 1000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -62,16 +96,29 @@ function num(value) {
   return Number.isFinite(n) ? n : null;
 }
 
+// Price in $/kWh as text: "12.3c", or dollars from $1.
 function cents(price, digits = 1) {
   if (price === null || price === undefined) return '–';
   if (Math.abs(price) >= 1) return `$${price.toFixed(2)}`;
-  const c = price * 100;
-  return `${c.toFixed(digits)}c`;
+  return `${(price * 100).toFixed(digits)}c`;
 }
 
-// Prices run from a few cents negative to $15/kWh in a spike: a sign-keeping
-// square root keeps both readable on one axis.
-const pScale = (p) => Math.sign(p) * Math.sqrt(Math.abs(p));
+function fix(value, digits = 1) {
+  return value === null || value === undefined || !Number.isFinite(value) ? '–' : value.toFixed(digits);
+}
+
+function kwText(kw) {
+  if (kw === null || kw === undefined) return '–';
+  const a = Math.abs(kw);
+  return a < 1 ? `${Math.round(a * 1000)} W` : `${a.toFixed(1)} kW`;
+}
+
+function duration(mins) {
+  if (mins < 60) return `${mins} min`;
+  const h = Math.floor(mins / 60);
+  const r = mins % 60;
+  return r ? `${h} h ${r} min` : `${h} h`;
+}
 
 class SmartClimateCard extends HTMLElement {
   constructor() {
@@ -82,7 +129,6 @@ class SmartClimateCard extends HTMLElement {
     this._historyLoading = false;
     this._signature = '';
     this._renderQueued = false;
-    this._hover = null;
   }
 
   static getStubConfig(hass) {
@@ -100,11 +146,13 @@ class SmartClimateCard extends HTMLElement {
 
   set hass(hass) {
     this._hass = hass;
+    const theme = hass?.themes?.darkMode === false ? 'light' : 'dark';
+    if (this.getAttribute('data-theme') !== theme) this.setAttribute('data-theme', theme);
     const ids = this._ids();
     const sig = ids
       ? [ids.plan, ids.reason, ids.control, this._snapshot()?.entities?.climate]
           .map((id) => hass.states[id]?.last_updated)
-          .join('|')
+          .join('|') + theme
       : '';
     if (sig !== this._signature) {
       this._signature = sig;
@@ -114,7 +162,7 @@ class SmartClimateCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 14;
+    return 16;
   }
 
   getGridOptions() {
@@ -122,8 +170,22 @@ class SmartClimateCard extends HTMLElement {
   }
 
   connectedCallback() {
+    if (!document.getElementById(FONTS_ID)) {
+      const link = document.createElement('link');
+      link.id = FONTS_ID;
+      link.rel = 'stylesheet';
+      link.href = FONTS_URL;
+      document.head.appendChild(link);
+    }
     if (!this._resize && 'ResizeObserver' in window) {
-      this._resize = new ResizeObserver(() => this._scheduleRender());
+      let lastWidth = 0;
+      this._resize = new ResizeObserver((entries) => {
+        const w = Math.round(entries[0]?.contentRect?.width || 0);
+        if (w && w !== lastWidth) {
+          lastWidth = w;
+          this._scheduleRender();
+        }
+      });
       this._resize.observe(this);
     }
   }
@@ -152,21 +214,27 @@ class SmartClimateCard extends HTMLElement {
     return ids && this._hass?.states[ids.reason]?.attributes;
   }
 
-  _dark() {
-    return Boolean(this._hass?.themes?.darkMode);
+  _use12h() {
+    const fmt = this._hass?.locale?.time_format;
+    if (fmt === '12') return true;
+    if (fmt === '24') return false;
+    try {
+      return new Intl.DateTimeFormat(this._hass?.locale?.language || undefined, { hour: 'numeric' }).resolvedOptions().hour12 === true;
+    } catch (_) {
+      return false;
+    }
   }
 
-  _color(def) {
-    return this._dark() ? def.dark : def.light;
-  }
-
+  // Time in Home Assistant's time zone, 12 or 24 hour as the user set it,
+  // with the weekday in front when it isn't today (as PowerSync does).
   _fmtTime(date, withDay = false) {
     const tz = this._hass?.config?.time_zone;
-    const opts = { hour: '2-digit', minute: '2-digit', hour12: false, timeZone: tz };
-    const time = new Intl.DateTimeFormat('en-AU', opts).format(date);
+    const lang = this._hass?.locale?.language || 'en-AU';
+    const h12 = this._use12h();
+    const time = new Intl.DateTimeFormat(lang, { hour: h12 ? 'numeric' : '2-digit', minute: '2-digit', hour12: h12, timeZone: tz }).format(date);
     if (!withDay) return time;
-    const day = new Intl.DateTimeFormat('en-AU', { weekday: 'short', timeZone: tz }).format(date);
-    const today = new Intl.DateTimeFormat('en-AU', { weekday: 'short', timeZone: tz }).format(new Date());
+    const day = new Intl.DateTimeFormat(lang, { weekday: 'short', timeZone: tz }).format(date);
+    const today = new Intl.DateTimeFormat(lang, { weekday: 'short', timeZone: tz }).format(new Date());
     return day === today ? time : `${day} ${time}`;
   }
 
@@ -243,66 +311,97 @@ class SmartClimateCard extends HTMLElement {
     const planState = this._hass.states[ids.plan];
     const snap = this._snapshot();
     if (!planState || !snap) {
-      this.shadowRoot.innerHTML = `<ha-card><div class="empty">Smart Climate entities not found (${esc(ids.plan)}).</div></ha-card>`;
+      this.shadowRoot.innerHTML = `<style>${this._css()}</style><ha-card><div class="wrap"><section class="card"><p class="empty">Smart Climate entities not found (${esc(ids.plan)}).</p></section></div></ha-card>`;
       return;
     }
     const plan = planState.attributes;
     const windows = (plan.windows || []).map((w) => ({ ...w, startD: new Date(w.start), endD: new Date(w.end) }));
     const slots = (plan.slots || []).map((s) => ({ ...s, startD: new Date(s.start), endD: new Date(s.end) }));
+    const updated = plan.generated_at ? this._fmtTime(new Date(plan.generated_at)) : null;
 
     this.shadowRoot.innerHTML = `
       <style>${this._css()}</style>
       <ha-card>
-        <div class="head">
-          <div>
-            <div class="title">Smart Climate</div>
-            <div class="sub">What it's doing, why, and the plan for the next day from the price and weather forecasts</div>
+        <div class="wrap">
+          <section class="card">
+            <div class="card-h"><h2>Smart Climate</h2>${updated ? `<span class="meta">Updated <span class="num">${esc(updated)}</span></span>` : ''}</div>
+            ${this._now(snap, windows)}
+          </section>
+          <section class="card">
+            <div class="card-h"><h2>Plan</h2><span class="meta">Last ${esc(this._config.hours_back)} h and the forecast ahead</span></div>
+            <div class="legend">${this._legend(windows)}</div>
+            <div class="chart" id="chart"></div>
+          </section>
+          <div class="foot-grid">
+            <section class="card">
+              <div class="card-h"><h2>Planned windows</h2><span class="meta">From the price and weather forecasts</span></div>
+              <div class="windows">${windows.map((w) => this._window(w)).join('') || '<p class="empty">No price forecast yet.</p>'}</div>
+              <p class="hint">Each window's rule assumes a warm house; the predicted inside temperature comes from the house model. Live decisions use the real temperature and battery.</p>
+            </section>
+            ${this._houseModel(snap)}
           </div>
         </div>
-        <div class="chips">${this._chips(snap, windows)}</div>
-        ${this._why(snap)}
-        <div class="section">Timeline</div>
-        <div class="legend">${this._legend(windows)}</div>
-        <div class="chart" id="chart"></div>
-        <div class="section">Planned windows</div>
-        <div class="windows">${windows.map((w) => this._window(w, snap)).join('') || '<div class="empty">No price forecast yet.</div>'}</div>
-        ${this._houseModel(snap)}
-        <div class="foot">Plan updated ${plan.generated_at ? esc(this._fmtTime(new Date(plan.generated_at))) : '–'}. Each window's rule assumes a warm house; the predicted inside temperature comes from the house model. Live decisions use the real temperature and battery.</div>
       </ha-card>`;
     this._drawChart(this.shadowRoot.getElementById('chart'), snap, slots);
   }
 
-  _chips(snap, windows) {
+  // "Right now": mode pill, headline, lead, live readings and factors.
+  _now(snap, windows) {
     const s = snap.settings || {};
     const i = snap.inputs || {};
     const d = snap.decision || {};
+    const h = snap.house || {};
+    const reason = this._hass.states[this._ids().reason]?.state || d.reason || '';
+
+    let pill;
+    let modeText;
+    if (snap.on_hold && snap.hold_until) {
+      pill = '<span class="pill override">Paused</span>';
+      modeText = `The AC was changed by hand; back in charge at ${this._fmtTime(new Date(snap.hold_until), true)}`;
+    } else if (snap.enabled) {
+      pill = '<span class="pill on">Smart Climate on</span>';
+      modeText = snap.owns_ac ? 'Smart Climate is running the AC' : 'Smart Climate is controlling the AC';
+    } else {
+      pill = '<span class="pill mon">Show only</span>';
+      modeText = 'Smart Climate plans but doesn’t send AC commands';
+    }
+
+    const wx = i.outdoor_c != null || i.forecast_high_c != null
+      ? `<span class="wx-chip">${this._thermo()}${i.outdoor_c != null ? `<span class="num">${esc(fix(i.outdoor_c))}°</span>` : ''}${i.forecast_high_c != null ? `<span class="hl">High <b class="num">${esc(fix(i.forecast_high_c))}°</b></span>` : ''}</span>`
+      : '';
+
+    // Lead: what the plan does now and next, and the fan.
     const nowW = windows[0];
     const nextW = windows[1];
-    let mode = snap.enabled ? 'Active' : 'Show only';
-    if (snap.on_hold && snap.hold_until) mode = `Paused until ${this._fmtTime(new Date(snap.hold_until))}`;
+    const lead = [];
+    if (nowW) lead.push(`${esc(KINDS[nowW.kind]?.label || nowW.kind)} until <span class="num">${esc(this._fmtTime(nowW.endD, true))}</span>.`);
+    if (nextW) lead.push(`Next: ${esc((KINDS[nextW.kind]?.label || nextW.kind).toLowerCase())} at <span class="num">${esc(this._fmtTime(nextW.startD, true))}</span>${nextW.setpoint != null ? ` (<span class="num">${esc(nextW.setpoint)} °C</span>)` : ''}.`);
+    if (d.fan_reason) lead.push(`Fan ${esc(d.fan)}: ${esc(d.fan_reason.charAt(0).toLowerCase() + d.fan_reason.slice(1))}.`);
+
     const target = d.target ?? s.day_target_c;
     const range = d.range || [s.day_min_c, s.day_max_c];
-    const chips = [
-      ['Mode', mode],
-      ['Now', nowW ? KINDS[nowW.kind]?.label : '–'],
-      ['Next', nextW ? `${KINDS[nextW.kind]?.label} ${this._fmtTime(nextW.startD, true)}` : '–'],
-      ['Inside', i.indoor_c != null ? `${i.indoor_c} °C` : '–'],
-      ['Target', target != null ? `${target} °C` : '–'],
-      ['Range', `${range[0]}–${range[1]} °C`],
-      ['AC', i.hvac_mode ? `${i.hvac_mode}${snap.owns_ac ? ' (ours)' : ''}` : '–'],
-      ['Fan', i.fan_mode ? `${i.fan_mode}${d.fan && d.fan !== i.fan_mode && d.action === 'run' ? ` → ${d.fan}` : ''}` : '–'],
-      ['Evening off', snap.evening_off ? snap.off_time : 'Off'],
-    ];
+    const trend = i.trend_c_per_h != null ? `${i.trend_c_per_h > 0 ? '+' : ''}${i.trend_c_per_h} °C/h` : '';
+    const drift = h.drift_now != null && h.model?.reliable ? `off: ${h.drift_now > 0 ? '+' : ''}${fix(h.drift_now)} °C/h` : '';
+    const acOn = i.hvac_mode && i.hvac_mode !== 'off';
+    const acSub = [acOn ? i.hvac_mode : 'Off', i.fan_mode ? `fan ${i.fan_mode}${d.fan && d.fan !== i.fan_mode && d.action === 'run' ? ` → ${d.fan}` : ''}` : '', snap.owns_ac ? 'ours' : '']
+      .filter(Boolean)
+      .join(' · ');
     const t = snap.today;
-    if (t && t.kwh) chips.push(['AC today', `${t.kwh.toFixed(1)} kWh · ${cents(t.cost, 0).replace(/^0c$/, '$0')}${t.free_kwh ? ` (${t.free_kwh.toFixed(1)} kWh free)` : ''}`]);
-    return chips.map(([k, v]) => `<span class="chip"><b>${esc(k)}:</b> ${esc(v)}</span>`).join('');
-  }
+    const batt = i.battery_kw == null ? '' : i.battery_kw > 0.05 ? `Discharging ${kwText(i.battery_kw)}` : i.battery_kw < -0.05 ? `Charging ${kwText(i.battery_kw)}` : 'Idle';
 
-  _why(snap) {
-    const i = snap.inputs || {};
-    const d = snap.decision || {};
-    const s = snap.settings || {};
-    const reason = this._hass.states[this._ids().reason]?.state || d.reason || '';
+    const read = (label, c, value, unit, sub, active = true) =>
+      `<div class="read${active ? '' : ' zero'}" style="--c:var(${c})"><span class="k">${esc(label)}</span><span class="v num">${esc(value)}${unit ? `<small>${esc(unit)}</small>` : ''}</span><span class="s">${esc(sub || ' ')}</span></div>`;
+    const reads = [
+      read('Inside', SERIES.inside.c, fix(i.indoor_c), '°C', [trend, drift].filter(Boolean).join(' · ')),
+      read('Target', '--green', target != null ? String(target) : '–', '°C', range[0] != null ? `Range ${range[0]}–${range[1]} °C` : ''),
+      read('AC', '--blue', i.ac_kw != null ? fix(i.ac_kw) : acOn ? 'On' : 'Off', i.ac_kw != null ? 'kW' : '', acSub, acOn || (i.ac_kw ?? 0) > 0.1),
+      read('AC today', '--blue', t?.kwh ? fix(t.kwh) : '0.0', 'kWh', t?.kwh ? `${cents(t.cost, 0).replace(/^0c$/, '$0')}${t.free_kwh ? ` · ${fix(t.free_kwh)} kWh free` : ''}` : ''),
+      read('Import', SERIES.import.c, i.import_price_now != null ? fix(i.import_price_now * 100) : fix(i.import_price != null ? i.import_price * 100 : null), 'c/kWh', i.import_price != null ? `30 min avg ${cents(i.import_price)}` : ''),
+      read('Feed-in', SERIES.export.c, fix(i.export_price != null ? i.export_price * 100 : null), 'c/kWh', i.curtailed ? 'Solar curtailed' : ''),
+      read('Solar', '--yellow', i.solar_kw != null ? fix(i.solar_kw) : '–', 'kW', i.grid_kw != null ? (i.grid_kw < -0.05 ? `Exporting ${kwText(i.grid_kw)}` : i.grid_kw > 0.05 ? `Importing ${kwText(i.grid_kw)}` : 'Grid idle') : '', (i.solar_kw ?? 0) > 0.05),
+      read('Battery', '--green', i.battery_pct != null ? String(Math.round(i.battery_pct)) : '–', '%', batt),
+    ].join('');
+
     const factors = [
       [`Hot day${i.forecast_high_c != null ? ` (${i.forecast_high_c}°)` : ''}`, d.hot_day, `Forecast high ${s.hot_day_c}° or more`],
       [`Cool day${i.forecast_high_c != null ? ` (${i.forecast_high_c}°)` : ''}`, d.cool_day, `Forecast high below ${s.cool_day_c}°: only cool above the range`],
@@ -313,114 +412,118 @@ class SmartClimateCard extends HTMLElement {
       ['Coasting', d.coasting, 'Battery powering the house, or peak price: only cool above the range'],
       ['Compressor', ['min_run', 'min_off'].includes(d.rule), `Short-cycle guard: at least ${s.min_off_minutes ?? 10} min off, and ${s.min_run_minutes ?? 15} min per run`],
       ['Cooler outside', i.outdoor_c != null && i.indoor_c != null && i.outdoor_c <= i.indoor_c - (s.cooler_outside_c ?? 3), `${s.cooler_outside_c}° cooler outside than in`],
+      ['Window open', i.window_open, 'A window is open'],
       ['Evening', i.after_off_time, 'Between the evening off time and sunrise'],
       ['Night', i.night, 'Night mode on'],
       ['Running away', d.fan === 'focus', `${s.runaway_over_c}° off the setpoint and not improving after ${s.runaway_minutes} min: boost fan`],
     ];
-    const readings = [
-      ['Inside', i.indoor_c != null ? `${i.indoor_c} °C${i.trend_c_per_h != null ? ` (${i.trend_c_per_h > 0 ? '+' : ''}${i.trend_c_per_h} °C/h)` : ''}` : '–'],
-      ['Outside', i.outdoor_c != null ? `${i.outdoor_c} °C` : '–'],
-      ['Import', `${cents(i.import_price)} (30 min avg)${i.import_price_now != null ? ` · now ${cents(i.import_price_now)}` : ''}`],
-      ['Feed-in', cents(i.export_price)],
-      ['Solar', i.solar_kw != null ? `${i.solar_kw.toFixed(1)} kW` : '–'],
-      ['AC', i.ac_kw != null ? `${i.ac_kw.toFixed(1)} kW` : '–'],
-      ['Off, the house would', snap.house?.drift_now != null && snap.house?.model?.reliable ? `${snap.house.drift_now > 0 ? 'warm' : 'cool'} ${Math.abs(snap.house.drift_now).toFixed(1)} °C/h` : '–'],
-      ['Battery', i.battery_pct != null ? `${Math.round(i.battery_pct)}% ${i.battery_kw > 0.05 ? '↓' : i.battery_kw < -0.05 ? '↑' : ''}${i.battery_kw != null ? ` ${Math.abs(i.battery_kw).toFixed(1)} kW` : ''}` : '–'],
-    ];
+    const on = factors.filter((f) => f[1]);
+    const off = factors.filter((f) => !f[1]);
+    const chip = ([label, active, help]) =>
+      `<span class="factor${active ? ' on' : ''}" title="${esc(help)}">${active ? '<i></i>' : ''}${esc(label)}</span>`;
+
+    const callouts = [];
+    if (snap.ac_meter_stale) callouts.push('<div class="callout amber"><b>AC meter frozen</b><span>The AC power reading hasn’t changed; it is ignored until it updates.</span></div>');
+
     return `
-      <div class="why">
-        <div class="why-reason">${esc(reason)}</div>
-        ${d.fan_reason ? `<div class="muted small fan">Fan: ${esc(d.fan)}, ${esc(d.fan_reason.charAt(0).toLowerCase() + d.fan_reason.slice(1))}</div>` : ''}
-        <div class="factors">${factors
-          .map(([label, on, help]) => `<span class="factor ${on ? 'on' : ''}" title="${esc(help)}"><span class="tick">${on ? '✓' : '✗'}</span>${esc(label)}</span>`)
-          .join('')}</div>
-        <div class="readings">${readings.map(([k, v]) => `<span><span class="muted">${esc(k)}</span> ${esc(v)}</span>`).join('')}</div>
-      </div>`;
+      <div class="now-top">
+        <div class="mode">${pill}<span>${esc(modeText)}</span></div>
+        ${wx}
+      </div>
+      <h1>${esc(reason)}</h1>
+      ${lead.length ? `<p class="lead">${lead.join(' ')}</p>` : ''}
+      ${callouts.join('')}
+      <div class="power">${reads}</div>
+      <div class="factors">${on.map(chip).join('')}${off.map(chip).join('')}</div>`;
+  }
+
+  _thermo() {
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M14 14.76V4a2 2 0 0 0-4 0v10.76a4 4 0 1 0 4 0z"/></svg>';
   }
 
   _houseModel(snap) {
     const h = snap.house;
     if (!h) return '';
     const m = h.model;
-    let body = esc(h.status || '');
+    const fitted = h.fitted_at ? `Fitted <span class="num">${esc(this._fmtTime(new Date(h.fitted_at), true))}</span>` : '';
+    const rows = [];
     if (m) {
-      const parts = [
-        `With the AC off the house warms <b>${esc(m.loss_per_h.toFixed(2))} °C/h</b> for every degree hotter outside`,
-        m.sun_per_h ? `and <b>${esc(m.sun_per_h.toFixed(2))} °C/h</b> per kW of sun` : '',
-      ];
-      body = `${parts.filter(Boolean).join(' ')}.${m.cool_kw ? ` The AC typically draws <b>${esc(m.cool_kw)} kW</b> when cooling.` : ''} <span class="muted">${esc(h.status)}${h.fitted_at ? `, ${esc(this._fmtTime(new Date(h.fitted_at), true))}` : ''}.</span>`;
+      rows.push(['Warming per °C hotter outside', `${fix(m.loss_per_h, 2)} °C/h`]);
+      if (m.sun_per_h) rows.push(['Warming per kW of sun', `${fix(m.sun_per_h, 2)} °C/h`]);
+      if (m.cool_kw) rows.push(['AC draw when cooling', `${m.cool_kw} kW`]);
+      if (h.drift_now != null && m.reliable) rows.push(['With the AC off now', `${h.drift_now > 0 ? '+' : ''}${fix(h.drift_now)} °C/h`]);
+      if (m.r2 != null) rows.push(['Fit', `R² ${fix(m.r2, 2)}`]);
     }
-    return `<div class="section">House model</div><div class="house">${body}</div>`;
+    return `
+      <section class="card">
+        <div class="card-h"><h2>House model</h2>${fitted ? `<span class="meta">${fitted}</span>` : ''}</div>
+        ${rows.length ? `<dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join('')}</dl>` : ''}
+        <p class="hint">${esc(h.status || '')}</p>
+      </section>`;
   }
 
   _legend(windows) {
     const used = new Set(windows.map((w) => w.kind));
     for (const r of this._history?.rules || []) if (r.v) used.add(r.v);
     const kinds = Object.keys(KINDS).filter((k) => used.has(k));
-    const swatch = (color, label, line = false) =>
-      line === 'dash'
-        ? `<span class="key"><span class="line dash" style="color:${color}"></span>${esc(label)}</span>`
-        : `<span class="key"><span class="${line ? 'line' : 'box'}" style="background:${color}"></span>${esc(label)}</span>`;
+    const key = (c, label, cls = '') => `<span><i class="${cls}" style="--c:var(${c})"></i>${esc(label)}</span>`;
     return [
-      ...kinds.map((k) => swatch(this._color(KINDS[k]), KINDS[k].label)),
-      '<span class="gap"></span>',
-      swatch(this._color(SERIES.inside), 'Inside', true),
-      swatch(this._color(SERIES.outside), 'Outside', true),
-      swatch(this._color(SERIES.inside), 'Inside (predicted)', 'dash'),
-      swatch('var(--secondary-text-color)', 'AC setpoint / plan', true),
-      swatch(this._color(SERIES.import), 'Import price', true),
-      swatch(this._color(SERIES.export), 'Feed-in price', true),
+      ...kinds.map((k) => key(KINDS[k].c, KINDS[k].label)),
+      key(SERIES.inside.c, 'Inside', 'line'),
+      key(SERIES.outside.c, 'Outside', 'line'),
+      key(SERIES.setpoint.c, 'AC setpoint', 'line'),
+      key(SERIES.import.c, 'Import', 'line'),
+      key(SERIES.export.c, 'Feed-in', 'line'),
+      '<span class="note">Solid before now, dashed planned</span>',
     ].join('');
   }
 
-  _window(w, snap) {
+  _window(w) {
     const k = KINDS[w.kind] || KINDS.hold;
-    const color = this._color(k);
     const mins = Math.round((w.endD - w.startD) / 60000);
-    const dur = mins >= 60 ? `${Math.floor(mins / 60)}h${mins % 60 ? ` ${mins % 60}m` : ''}` : `${mins}m`;
-    const price = (label, st) =>
-      st
-        ? `<div class="price"><b>${esc(cents(st.avg))}</b> <span class="muted">${esc(label)}</span><div class="range"><span class="lo">${esc(cents(st.min))}</span> – <span class="hi">${esc(cents(st.max))}</span></div></div>`
-        : '';
     const temps = [
+      w.setpoint != null ? `Setpoint ${w.setpoint} °C` : 'AC off',
       w.outdoor ? `${Math.round(w.outdoor.min)}–${Math.round(w.outdoor.max)}° outside` : '',
       w.predicted?.start != null && w.predicted?.end != null ? `inside ${w.predicted.start.toFixed(1)} → ${w.predicted.end.toFixed(1)}°` : '',
-      w.estimate ? `≈ ${w.estimate.kwh} kWh, ≈ ${w.estimate.cost ? '$' + w.estimate.cost.toFixed(2) : 'free'}` : '',
+      w.estimate ? `≈ ${w.estimate.kwh} kWh, ${w.estimate.cost ? `≈ $${w.estimate.cost.toFixed(2)}` : 'free'}` : '',
     ].filter(Boolean).join(' · ');
+    const price = (st, label) =>
+      st ? `<span><b>${esc(fix(st.avg * 100))}</b><small>c</small> <em>${esc(label)}</em></span>` : '';
     return `
-      <div class="window" style="--k:${color}">
+      <div class="win" style="--k:var(${k.c});--kt:var(${k.text || k.c})">
         <span class="tag">${esc(k.tag)}</span>
-        <div class="wmain">
-          <div class="wtime">${esc(this._fmtTime(w.startD, true))} – ${esc(this._fmtTime(w.endD, true))} <span class="muted">${esc(dur)}</span></div>
-          <div class="wreason">${esc(w.reason)}</div>
-          <div class="muted small">${w.setpoint != null ? `Setpoint ${esc(w.setpoint)} °C` : 'AC off'}${temps ? ` · ${esc(temps)}` : ''}</div>
+        <div>
+          <div><b>${esc(this._fmtTime(w.startD, true))} – ${esc(this._fmtTime(w.endD, true))}</b> <span class="d">${esc(duration(mins))}</span></div>
+          <div class="r">${esc(w.reason)}</div>
+          <div class="d">${esc(temps)}</div>
         </div>
-        <div class="wprices">${price('import', w.import)}${price('feed-in', w.export)}</div>
+        <div class="c">${price(w.import, 'import')}${price(w.export, 'feed-in')}</div>
       </div>`;
   }
 
   // --------------------------------------------------------------- chart
 
   _drawChart(host, snap, slots) {
-    const card = this.shadowRoot.querySelector('ha-card');
-    const measured = host.clientWidth || (card ? card.clientWidth - 32 : 0);
+    const measured = host.clientWidth;
     if (!measured) {
       // Not laid out yet: draw once the card has a size.
       setTimeout(() => this._scheduleRender(), 100);
       return;
     }
+    const css = getComputedStyle(this);
+    const col = (name) => css.getPropertyValue(name).trim() || 'currentColor';
     const width = Math.max(260, measured);
     const now = new Date();
     const t0 = new Date(now - this._config.hours_back * 3600 * 1000);
     const t1 = slots.length ? slots[slots.length - 1].endD : new Date(+now + 24 * 3600 * 1000);
     const L = 44;
-    const R = 12;
+    const R = 8;
     const plotW = width - L - R;
     const x = (t) => L + ((t - t0) / (t1 - t0)) * plotW;
-    const H = { strip: 18, ac: 8, gap: 10, temp: 170, price: 140, axis: 22 };
+    const H = { strip: 20, ac: 6, gap: 10, temp: 170, price: 140, axis: 22 };
     const y0Strip = 4;
-    const y0Ac = y0Strip + H.strip + 3;
-    const y0Temp = y0Ac + H.ac + H.gap + 6;
+    const y0Ac = y0Strip + H.strip + 4;
+    const y0Temp = y0Ac + H.ac + H.gap + 16;
     const y0Price = y0Temp + H.temp + H.gap + 14;
     const height = y0Price + H.price + H.axis;
     const svg = document.createElementNS(SVG_NS, 'svg');
@@ -437,9 +540,8 @@ class SmartClimateCard extends HTMLElement {
     const text = (str, attrs) => {
       // A halo in the card colour keeps labels readable over lines.
       const el = add('text', {
-        'font-size': 10,
-        fill: 'var(--secondary-text-color)',
-        stroke: 'var(--ha-card-background, var(--card-background-color, #fff))',
+        fill: col('--muted'),
+        stroke: col('--card'),
         'stroke-width': 3,
         'paint-order': 'stroke',
         ...attrs,
@@ -450,6 +552,9 @@ class SmartClimateCard extends HTMLElement {
     const h = this._history || {};
     const s = snap.settings || {};
     const d = snap.decision || {};
+
+    // Past shading, as on PowerSync's charts.
+    add('rect', { x: L, y: y0Temp, width: Math.max(0, x(now) - L), height: y0Price + H.price - y0Temp, fill: col('--past') });
 
     // --- plan strip: past from the rule history, future from the plan
     const segs = [];
@@ -465,7 +570,7 @@ class SmartClimateCard extends HTMLElement {
       if (last && last.kind === sg.kind && last.past === sg.past && Math.abs(last.b - sg.a) < 60000) last.b = sg.b;
       else merged.push({ ...sg });
     }
-    text('Plan', { x: L - 6, y: y0Strip + 13, 'text-anchor': 'end' });
+    text('Plan', { x: L - 8, y: y0Strip + 14, 'text-anchor': 'end', class: 'lbl' });
     for (const sg of merged) {
       const xa = Math.max(L, x(sg.a));
       const xb = Math.min(L + plotW, x(sg.b));
@@ -476,17 +581,18 @@ class SmartClimateCard extends HTMLElement {
         y: y0Strip,
         width: Math.max(0.5, xb - xa - 2),
         height: H.strip,
-        rx: 3,
-        fill: this._color(k),
-        opacity: sg.past ? 0.55 : 0.9,
+        rx: 5,
+        fill: col(k.c),
+        opacity: sg.past ? 0.45 : 0.9,
       });
-      if (xb - xa > 58) {
-        const t = text(k.label, { x: xa + 6, y: y0Strip + 12.5, fill: '#fff', 'font-weight': 600, 'stroke-width': 0 });
-        t.setAttribute('pointer-events', 'none');
+      if (xb - xa > 64) {
+        const t = add('text', { x: xa + 7, y: y0Strip + 14, fill: col(k.text ? '--fg' : '--on-accent'), 'font-weight': 600, class: 'lbl', 'pointer-events': 'none' });
+        t.textContent = k.label;
       }
     }
     // --- AC running strip
-    text('AC', { x: L - 6, y: y0Ac + 7, 'text-anchor': 'end' });
+    text('AC', { x: L - 8, y: y0Ac + 6, 'text-anchor': 'end', class: 'lbl' });
+    add('rect', { x: L, y: y0Ac, width: plotW, height: H.ac, rx: 3, fill: col('--border-subtle') });
     const running = h.running || [];
     running.forEach((r, idx) => {
       const end = idx + 1 < running.length ? running[idx + 1].t : now;
@@ -499,9 +605,8 @@ class SmartClimateCard extends HTMLElement {
           y: y0Ac,
           width: xb - xa,
           height: H.ac,
-          rx: 2,
-          fill: r.v === 'fan_only' ? 'var(--disabled-text-color, #9e9e9e)' : 'var(--primary-text-color)',
-          opacity: 0.7,
+          rx: 3,
+          fill: r.v === 'fan_only' ? col('--muted') : r.v === 'heat' ? col('--amber') : col('--blue'),
         });
     });
 
@@ -518,11 +623,11 @@ class SmartClimateCard extends HTMLElement {
     let tMax = Math.ceil(Math.max(...temps) + 1);
     if (!Number.isFinite(tMin)) [tMin, tMax] = [15, 35];
     const yT = (v) => y0Temp + H.temp - ((v - tMin) / (tMax - tMin)) * H.temp;
-    text('°C', { x: L - 6, y: y0Temp - 2, 'text-anchor': 'end' });
+    text('°C', { x: L - 8, y: y0Temp - 4, 'text-anchor': 'end' });
     const tStep = tMax - tMin > 16 ? 5 : 2;
     for (let v = Math.ceil(tMin / tStep) * tStep; v <= tMax; v += tStep) {
-      add('line', { x1: L, x2: L + plotW, y1: yT(v), y2: yT(v), stroke: 'var(--divider-color)', 'stroke-width': 1 });
-      text(String(v), { x: L - 6, y: yT(v) + 3, 'text-anchor': 'end' });
+      add('line', { x1: L, x2: L + plotW, y1: yT(v), y2: yT(v), stroke: col('--grid-line'), 'stroke-width': 1 });
+      text(String(v), { x: L - 8, y: yT(v) + 3.5, 'text-anchor': 'end' });
     }
     // comfort range band and target
     const range = d.range || [s.day_min_c, s.day_max_c];
@@ -532,14 +637,14 @@ class SmartClimateCard extends HTMLElement {
         y: yT(range[1]),
         width: plotW,
         height: Math.max(0, yT(range[0]) - yT(range[1])),
-        fill: 'var(--primary-text-color)',
-        opacity: 0.06,
+        fill: col('--green'),
+        opacity: 0.07,
       });
-      text(`range ${range[0]}–${range[1]}°`, { x: L + 4, y: yT(range[1]) + 11 });
+      text(`range ${range[0]}–${range[1]}°`, { x: L + 4, y: yT(range[1]) + 12 });
     }
     const target = d.target ?? s.day_target_c;
     if (target != null) {
-      add('line', { x1: L, x2: L + plotW, y1: yT(target), y2: yT(target), stroke: 'var(--secondary-text-color)', 'stroke-dasharray': '2 3', 'stroke-width': 1 });
+      add('line', { x1: L, x2: L + plotW, y1: yT(target), y2: yT(target), stroke: col('--green'), 'stroke-dasharray': '2 3', 'stroke-width': 1, opacity: 0.7 });
       text(`target ${target}°`, { x: L + plotW - 4, y: yT(target) - 4, 'text-anchor': 'end' });
     }
     const path = (pts, yf, attrs, step = false) => {
@@ -557,17 +662,19 @@ class SmartClimateCard extends HTMLElement {
         else dStr += `L${px.toFixed(1)},${py.toFixed(1)}`;
         prev = p;
       }
-      if (dStr) add('path', { d: dStr, fill: 'none', 'stroke-width': 2, 'stroke-linejoin': 'round', ...attrs });
+      if (dStr) add('path', { d: dStr, fill: 'none', 'stroke-width': 1.75, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', ...attrs });
+      return dStr;
     };
     const extendToNow = (pts) => (pts.length ? [...pts, { t: now, v: pts[pts.length - 1].v }] : pts);
     const stepPts = (rows, key) => rows.flatMap((sl) => [{ t: sl.startD, v: sl[key] }, { t: sl.endD, v: sl[key] }]);
-    path(extendToNow(h.setpoint || []), yT, { stroke: 'var(--secondary-text-color)' }, true);
-    path(stepPts(slots, 'setpoint'), yT, { stroke: 'var(--secondary-text-color)', 'stroke-dasharray': '4 3', opacity: 0.8 });
-    path(extendToNow(h.outside || []), yT, { stroke: this._color(SERIES.outside) });
-    path(stepPts(slots, 'outdoor'), yT, { stroke: this._color(SERIES.outside), 'stroke-dasharray': '4 3', opacity: 0.8 });
-    path(extendToNow(h.inside || []), yT, { stroke: this._color(SERIES.inside) });
+    const dash = { 'stroke-dasharray': '4 3' };
+    path(extendToNow(h.setpoint || []), yT, { stroke: col(SERIES.setpoint.c), 'stroke-width': 1.25 }, true);
+    path(stepPts(slots, 'setpoint'), yT, { stroke: col(SERIES.setpoint.c), 'stroke-width': 1.25, ...dash });
+    path(extendToNow(h.outside || []), yT, { stroke: col(SERIES.outside.c) });
+    path(stepPts(slots, 'outdoor'), yT, { stroke: col(SERIES.outside.c), ...dash });
+    path(extendToNow(h.inside || []), yT, { stroke: col(SERIES.inside.c), 'stroke-width': 2.5 });
     const predicted = [{ t: now, v: snap.inputs?.indoor_c }, ...slots.filter((sl) => sl.predicted != null).map((sl) => ({ t: sl.endD, v: sl.predicted }))];
-    if (predicted.length > 1) path(predicted, yT, { stroke: this._color(SERIES.inside), 'stroke-dasharray': '4 3', opacity: 0.9 });
+    if (predicted.length > 1) path(predicted, yT, { stroke: col(SERIES.inside.c), 'stroke-width': 2, 'stroke-dasharray': '5 4' });
 
     // --- price panel: linear around the thresholds that drive decisions; a
     // spike above the cap is clipped and labelled with its peak.
@@ -582,16 +689,16 @@ class SmartClimateCard extends HTMLElement {
     const pTop = Math.min(Math.max(rawMax, (s.peak_price ?? 0.35) + 0.05), cap);
     const pBot = Math.min(0, Math.floor(rawMin * 20) / 20);
     const yP = (v) => y0Price + H.price - ((Math.min(Math.max(v, pBot), pTop) - pBot) / (pTop - pBot)) * H.price;
-    text('c/kWh', { x: L - 6, y: y0Price - 4, 'text-anchor': 'end' });
+    text('c/kWh', { x: L - 8, y: y0Price - 5, 'text-anchor': 'end' });
     const span = pTop - pBot;
     const pStep = span > 1.2 ? 0.25 : span > 0.6 ? 0.2 : 0.1;
     for (let v = Math.ceil(pBot / pStep) * pStep; v <= pTop + 1e-9; v += pStep) {
       const vv = Math.round(v * 100) / 100;
-      add('line', { x1: L, x2: L + plotW, y1: yP(vv), y2: yP(vv), stroke: 'var(--divider-color)', 'stroke-width': vv === 0 ? 1.5 : 1 });
-      text(String(Math.round(vv * 100)), { x: L - 6, y: yP(vv) + 3, 'text-anchor': 'end' });
+      add('line', { x1: L, x2: L + plotW, y1: yP(vv), y2: yP(vv), stroke: col('--grid-line'), 'stroke-width': 1 });
+      text(`${Math.round(vv * 100)}c`, { x: L - 8, y: yP(vv) + 3.5, 'text-anchor': 'end' });
     }
     if (pBot < 0) {
-      add('line', { x1: L, x2: L + plotW, y1: yP(0), y2: yP(0), stroke: 'var(--secondary-text-color)', 'stroke-width': 1 });
+      add('line', { x1: L, x2: L + plotW, y1: yP(0), y2: yP(0), stroke: col('--muted'), 'stroke-width': 1 });
     }
     for (const [label, v] of [
       ['cheap', s.cheap_price],
@@ -599,8 +706,8 @@ class SmartClimateCard extends HTMLElement {
       ['spike', s.spike_price],
     ]) {
       if (v == null || v < pBot || v > pTop) continue;
-      add('line', { x1: L, x2: L + plotW, y1: yP(v), y2: yP(v), stroke: 'var(--secondary-text-color)', 'stroke-dasharray': '2 3', 'stroke-width': 1 });
-      text(`${label} ${cents(v, 0)}`, { x: L + 4, y: yP(v) - 3 });
+      add('line', { x1: L, x2: L + plotW, y1: yP(v), y2: yP(v), stroke: col('--muted'), 'stroke-dasharray': '2 3', 'stroke-width': 1, opacity: 0.8 });
+      text(`${label} ${cents(v, 0)}`, { x: L + 4, y: yP(v) - 4 });
     }
     if (rawMax > pTop) {
       // Label the highest clipped price where it happens.
@@ -611,33 +718,45 @@ class SmartClimateCard extends HTMLElement {
       ].filter((p) => p.v != null && p.t >= t0 && p.t <= t1);
       const peak = all.reduce((a, b) => (b.v > a.v ? b : a), all[0]);
       if (peak) {
-        const label = `↑ ${cents(peak.v)}/kWh`;
-        text(label, { x: Math.min(x(peak.t) + 4, L + plotW - 70), y: y0Price + 10, fill: 'var(--primary-text-color)', 'font-weight': 600 });
+        text(`↑ ${cents(peak.v)}/kWh`, { x: Math.min(x(peak.t) + 4, L + plotW - 74), y: y0Price + 11, fill: col('--red'), 'font-weight': 600 });
       }
     }
-    path(extendToNow(h.exp || []), yP, { stroke: this._color(SERIES.export) }, true);
-    path(stepPts(slots, 'export'), yP, { stroke: this._color(SERIES.export), 'stroke-dasharray': '4 3', opacity: 0.85 });
-    path(extendToNow(h.imp || []), yP, { stroke: this._color(SERIES.import) }, true);
-    path(stepPts(slots, 'import'), yP, { stroke: this._color(SERIES.import), 'stroke-dasharray': '4 3', opacity: 0.85 });
+    // Import gets PowerSync's soft fill under the line.
+    const impPast = extendToNow(h.imp || []);
+    const impD = path(impPast, yP, { stroke: col(SERIES.import.c) }, true);
+    if (impD && impPast.length) {
+      const first = impPast.find((p) => p.v != null && p.t >= t0);
+      if (first) {
+        add('path', {
+          d: `${impD}V${yP(Math.max(0, pBot)).toFixed(1)}H${Math.max(L, x(first.t)).toFixed(1)}Z`,
+          fill: col(SERIES.import.c),
+          opacity: 0.12,
+          stroke: 'none',
+        });
+      }
+    }
+    path(stepPts(slots, 'import'), yP, { stroke: col(SERIES.import.c), ...dash });
+    path(extendToNow(h.exp || []), yP, { stroke: col(SERIES.export.c), 'stroke-width': 1.25 }, true);
+    path(stepPts(slots, 'export'), yP, { stroke: col(SERIES.export.c), 'stroke-width': 1.25, ...dash });
 
     // --- time axis and now line
     const axisY = y0Price + H.price;
     // Hour labels at least ~48 px apart.
     const hoursSpan = (t1 - t0) / 3600000;
-    const stepH = [1, 2, 3, 6, 12].find((n) => (plotW / hoursSpan) * n >= 48) || 24;
+    const stepH = [1, 2, 3, 6, 12].find((n) => (plotW / hoursSpan) * n >= 52) || 24;
     const first = new Date(t0);
     first.setMinutes(0, 0, 0);
     for (let t = new Date(first); t <= t1; t = new Date(+t + 3600000)) {
       const hour = Number(new Intl.DateTimeFormat('en-AU', { hour: 'numeric', hour12: false, timeZone: this._hass.config.time_zone }).format(t));
       if (t < t0 || hour % stepH !== 0) continue;
-      add('line', { x1: x(t), x2: x(t), y1: y0Temp, y2: axisY, stroke: 'var(--divider-color)', 'stroke-width': 1, opacity: 0.5 });
-      text(this._fmtTime(t), { x: x(t), y: axisY + 14, 'text-anchor': 'middle' });
+      add('line', { x1: x(t), x2: x(t), y1: y0Temp, y2: axisY, stroke: col('--grid-line'), 'stroke-width': 1 });
+      text(this._fmtTime(t), { x: x(t), y: axisY + 15, 'text-anchor': 'middle' });
     }
-    add('line', { x1: x(now), x2: x(now), y1: y0Strip, y2: axisY, stroke: 'var(--primary-text-color)', 'stroke-width': 1.5 });
-    text('now', { x: x(now) + 3, y: y0Temp - 2, fill: 'var(--primary-text-color)' });
+    add('line', { x1: x(now), x2: x(now), y1: y0Strip, y2: axisY, stroke: col('--fg'), 'stroke-width': 1.25, opacity: 0.8 });
+    text('now', { x: x(now) + 4, y: y0Temp - 4, fill: col('--fg'), 'font-weight': 600, class: 'lbl' });
 
     // --- hover: one crosshair, one readout for every series
-    const hair = add('line', { y1: y0Strip, y2: axisY, stroke: 'var(--primary-text-color)', 'stroke-width': 1, opacity: 0, 'pointer-events': 'none' });
+    const hair = add('line', { y1: y0Strip, y2: axisY, stroke: col('--cyan'), 'stroke-width': 1, 'stroke-dasharray': '2 3', opacity: 0, 'pointer-events': 'none' });
     const hit = add('rect', { x: L, y: 0, width: plotW, height: axisY, fill: 'transparent' });
     host.innerHTML = '';
     host.appendChild(svg);
@@ -654,6 +773,7 @@ class SmartClimateCard extends HTMLElement {
     };
     const slotAt = (t) => slots.find((sl) => sl.startD <= t && t < sl.endD);
     const kindAt = (t) => (t > now ? slotAt(t)?.kind : at(h.rules, t));
+    const fmtT = (v) => (v == null ? '–' : `${Math.round(v * 10) / 10} °C`);
     const show = (evt) => {
       const rect = svg.getBoundingClientRect();
       const px = Math.min(Math.max(evt.clientX - rect.left, L), L + plotW);
@@ -662,42 +782,39 @@ class SmartClimateCard extends HTMLElement {
       const sl = future ? slotAt(t) : null;
       const kind = kindAt(t);
       const rows = [
-        ['Plan', kind ? KINDS[kind]?.label : '–', kind ? this._color(KINDS[kind]) : null],
-        [future ? 'Inside (predicted)' : 'Inside', fmtT(future ? sl?.predicted : at(h.inside, t)), this._color(SERIES.inside)],
-        ['Outside', fmtT(future ? sl?.outdoor : at(h.outside, t)), this._color(SERIES.outside)],
-        [future ? 'Planned setpoint' : 'AC setpoint', fmtT(future ? sl?.setpoint : at(h.setpoint, t)), 'var(--secondary-text-color)'],
-        ['Import', cents(future ? sl?.import : at(h.imp, t)), this._color(SERIES.import)],
-        ['Feed-in', cents(future ? sl?.export : at(h.exp, t)), this._color(SERIES.export)],
+        ['Plan', kind ? KINDS[kind]?.label : '–', kind ? KINDS[kind].c : null],
+        [future ? 'Inside (predicted)' : 'Inside', fmtT(future ? sl?.predicted : at(h.inside, t)), SERIES.inside.c],
+        ['Outside', fmtT(future ? sl?.outdoor : at(h.outside, t)), SERIES.outside.c],
+        [future ? 'Planned setpoint' : 'AC setpoint', fmtT(future ? sl?.setpoint : at(h.setpoint, t)), SERIES.setpoint.c],
+        ['Import', cents(future ? sl?.import : at(h.imp, t)), SERIES.import.c],
+        ['Feed-in', cents(future ? sl?.export : at(h.exp, t)), SERIES.export.c],
       ];
       tip.replaceChildren();
       const head = document.createElement('div');
       head.className = 'tip-head';
-      head.textContent = `${this._fmtTime(t, true)}${future ? ' (plan)' : ''}`;
+      head.textContent = `${this._fmtTime(t, true)}${future ? ' · plan' : ''}`;
       tip.appendChild(head);
       for (const [label, value, color] of rows) {
         const row = document.createElement('div');
         row.className = 'tip-row';
-        const key = document.createElement('span');
-        key.className = 'tip-key';
-        if (color) key.style.background = color;
+        const key = document.createElement('i');
+        if (color) key.style.setProperty('--c', `var(${color})`);
+        const lab = document.createElement('span');
+        lab.textContent = label;
         const val = document.createElement('b');
         val.textContent = value;
-        const lab = document.createElement('span');
-        lab.className = 'muted';
-        lab.textContent = label;
-        row.append(key, val, lab);
+        row.append(key, lab, val);
         tip.appendChild(row);
       }
       hair.setAttribute('x1', px);
       hair.setAttribute('x2', px);
-      hair.setAttribute('opacity', 0.5);
-      tip.style.display = 'block';
+      hair.setAttribute('opacity', 1);
+      tip.style.display = 'flex';
       const tw = tip.offsetWidth;
-      tip.style.left = `${Math.min(Math.max(px + 12, 4), width - tw - 4)}px`;
-      if (px + 12 + tw > width) tip.style.left = `${Math.max(4, px - tw - 12)}px`;
+      tip.style.left = `${Math.min(Math.max(px + 14, 4), width - tw - 4)}px`;
+      if (px + 14 + tw > width) tip.style.left = `${Math.max(4, px - tw - 14)}px`;
       tip.style.top = `${y0Temp}px`;
     };
-    const fmtT = (v) => (v == null ? '–' : `${Math.round(v * 10) / 10} °C`);
     const hide = () => {
       hair.setAttribute('opacity', 0);
       tip.style.display = 'none';
@@ -709,59 +826,108 @@ class SmartClimateCard extends HTMLElement {
 
   _css() {
     return `
-      ha-card { padding: 16px; overflow: hidden; container-type: inline-size; }
-      .head { display: flex; justify-content: space-between; align-items: flex-start; }
-      .title { font-size: 20px; font-weight: 600; color: var(--primary-text-color); }
-      .sub, .muted, .foot { color: var(--secondary-text-color); }
-      .sub { font-size: 12px; margin-top: 2px; }
-      .small, .foot { font-size: 12px; }
-      .foot { margin-top: 12px; }
-      .chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
-      .chip { font-size: 12px; padding: 4px 10px; border-radius: 14px; border: 1px solid var(--divider-color);
-        background: var(--secondary-background-color); color: var(--primary-text-color); }
-      .why { border: 1px solid var(--divider-color); border-radius: 10px; padding: 12px; }
-      .why-reason { font-size: 16px; font-weight: 600; color: var(--primary-text-color); margin-bottom: 8px; }
-      .fan { margin: -4px 0 8px; }
+      :host { display: block; ${DARK_TOKENS}
+        --r: 10px; --r-lg: 16px;
+        --sans: "DM Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        --mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+      }
+      :host([data-theme="light"]) { ${LIGHT_TOKENS} }
+      * { box-sizing: border-box; }
+      h1, h2, p, dl { margin: 0; }
+      ha-card { display: block; background: none; border: 0; box-shadow: none; border-radius: 0; overflow: visible;
+        container-type: inline-size; color: var(--fg); font-family: var(--sans); font-size: 15px; line-height: 1.5;
+        -webkit-font-smoothing: antialiased; }
+      .wrap { display: flex; flex-direction: column; gap: 16px; }
+      .num { font-family: var(--mono); font-variant-numeric: tabular-nums; letter-spacing: -0.01em; }
+      .card { background: var(--card); border: 1px solid var(--border); border-radius: var(--r-lg); box-shadow: var(--shadow);
+        padding: 18px; display: flex; flex-direction: column; gap: 14px; min-width: 0; position: relative; }
+      .card-h { display: flex; align-items: baseline; gap: 6px 12px; flex-wrap: wrap; }
+      .card-h h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.01em; }
+      .card-h .meta { font-size: 12.5px; color: var(--muted); }
+      .hint, .empty { color: var(--muted); font-size: 13px; }
+      .foot-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+
+      /* Right now */
+      .now-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: -4px; }
+      .mode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 13px; color: var(--fg-2); flex: 1 1 auto; min-width: 0; }
+      .pill { border: 1px solid; padding: 2px 10px; border-radius: 999px; font-weight: 500; font-size: 13px; }
+      .pill.mon { color: var(--cyan); border-color: #00d4ff44; background: var(--tint-cyan); }
+      .pill.on { color: var(--green); border-color: #00e68a44; background: var(--tint-green); }
+      .pill.override { color: var(--amber); border-color: #f59e0b55; background: var(--tint-amber); }
+      .wx-chip { display: inline-flex; align-items: center; gap: 7px; border: 1px solid var(--border); background: var(--bg-2);
+        border-radius: 999px; padding: 3px 11px 3px 8px; font-size: 13px; white-space: nowrap; margin-left: auto; }
+      .wx-chip svg { width: 16px; height: 16px; color: var(--amber); }
+      .wx-chip .hl { color: var(--fg-2); }
+      .wx-chip .hl b { color: var(--fg); font-weight: 500; }
+      h1 { font-size: clamp(24px, 3vw, 36px); line-height: 1.12; font-weight: 600; letter-spacing: -0.025em; text-wrap: balance; }
+      .lead { color: var(--fg-2); font-size: 16px; max-width: 70ch; text-wrap: pretty; margin-top: -4px; }
+      .lead .num { color: var(--fg); }
+      .power { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+      .read { display: flex; flex-direction: column; gap: 1px; min-width: 0; padding: 10px 12px; background: var(--bg-2);
+        border: 1px solid var(--border-subtle); border-radius: 14px; }
+      .read .k { font-size: 13px; color: var(--fg-2); display: flex; align-items: center; gap: 7px; }
+      .read .k::before { content: ""; flex: none; width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
+      .read .v { font-size: 26px; font-weight: 500; color: var(--c); line-height: 1.15; white-space: nowrap; }
+      .read .v small { font-size: 13px; color: var(--muted); margin-left: 3px; font-weight: 400; }
+      .read.zero .v { color: var(--muted); }
+      .read .s { font-size: 12.5px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .factors { display: flex; flex-wrap: wrap; gap: 6px; }
-      .factor { font-size: 12px; padding: 3px 8px; border-radius: 6px; color: var(--secondary-text-color);
-        border: 1px dashed var(--divider-color); cursor: help; }
-      .factor.on { color: var(--primary-text-color); border-style: solid; border-color: var(--primary-text-color); font-weight: 600; }
-      .tick { margin-right: 4px; }
-      .readings { display: flex; flex-wrap: wrap; gap: 14px; font-size: 13px; margin-top: 10px; color: var(--primary-text-color); }
-      .section { font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase;
-        color: var(--secondary-text-color); margin: 18px 0 8px; }
-      .legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 12px; color: var(--primary-text-color); margin-bottom: 6px; }
-      .key { display: inline-flex; align-items: center; gap: 5px; }
-      .box { width: 10px; height: 10px; border-radius: 2px; display: inline-block; }
-      .line { width: 14px; height: 2px; display: inline-block; }
-      .gap { width: 8px; }
-      .line.dash { background: repeating-linear-gradient(90deg, currentColor 0 4px, transparent 4px 7px); }
-      .house { font-size: 13px; color: var(--primary-text-color); line-height: 1.5; }
+      .factor { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 10px; border-radius: 8px;
+        color: var(--muted); border: 1px dashed var(--border); cursor: help; }
+      .factor.on { color: var(--fg); background: var(--tint-green); border: 1px solid #00e68a44; font-weight: 500; }
+      .factor i { width: 7px; height: 7px; border-radius: 50%; background: var(--green); }
+      .callout { padding: 10px 12px; border-radius: var(--r); font-size: 13px; display: flex; flex-direction: column; gap: 2px; border: 1px solid; }
+      .callout b { font-weight: 600; }
+      .callout span { color: var(--fg-2); }
+      .callout.amber { background: var(--tint-amber); border-color: #f59e0b44; }
+      .callout.amber b { color: var(--amber); }
+
+      /* Plan chart */
+      .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12.5px; color: var(--fg-2); }
+      .legend span { display: inline-flex; align-items: center; gap: 6px; }
+      .legend i { width: 14px; height: 8px; border-radius: 2px; background: var(--c); display: inline-block; }
+      .legend i.line { height: 2px; border-radius: 1px; }
+      .legend .note { color: var(--muted); }
       .chart { position: relative; }
-      .chart svg { display: block; touch-action: pan-y; }
-      .tip { position: absolute; display: none; pointer-events: none; background: var(--card-background-color);
-        border: 1px solid var(--divider-color); border-radius: 8px; padding: 8px 10px; font-size: 12px;
-        box-shadow: 0 2px 8px rgba(0,0,0,.15); color: var(--primary-text-color); min-width: 150px; z-index: 2; }
-      .tip-head { font-weight: 600; margin-bottom: 4px; }
-      .tip-row { display: flex; align-items: center; gap: 6px; line-height: 18px; }
-      .tip-key { width: 12px; height: 2px; display: inline-block; }
-      .windows { display: flex; flex-direction: column; gap: 8px; max-height: 520px; overflow-y: auto; }
-      .window { display: flex; gap: 12px; align-items: center; border: 1px solid var(--divider-color);
-        border-left: 4px solid var(--k); border-radius: 8px; padding: 10px 12px; }
-      .tag { font-size: 11px; font-weight: 700; padding: 4px 8px; border-radius: 6px; white-space: nowrap;
-        color: var(--primary-text-color); background: color-mix(in srgb, var(--k) 22%, transparent); }
-      .wmain { flex: 1; min-width: 0; }
-      .wtime { font-weight: 600; color: var(--primary-text-color); }
-      .wreason { font-size: 13px; color: var(--primary-text-color); margin: 2px 0; }
-      .wprices { display: flex; flex-direction: column; gap: 4px; text-align: right; font-size: 12px; color: var(--primary-text-color); }
-      .price b { font-size: 14px; }
-      .range { font-size: 11px; color: var(--secondary-text-color); }
-      .empty { padding: 16px; color: var(--secondary-text-color); }
-      @container (max-width: 520px) {
-        .window { flex-wrap: wrap; align-items: flex-start; }
-        .wmain { flex: 1 1 calc(100% - 96px); }
-        .wprices { flex: 1 1 100%; flex-direction: row; gap: 18px; text-align: left; padding-left: 2px; }
-        .readings { gap: 10px; }
+      .chart svg { display: block; touch-action: pan-y; cursor: crosshair; }
+      .chart svg text { font-family: var(--mono); font-size: 10.5px; }
+      .chart svg text.lbl { font-family: var(--sans); font-size: 11.5px; }
+      .tip { position: absolute; display: none; flex-direction: column; gap: 3px; pointer-events: none; background: var(--pop);
+        border: 1px solid var(--border-hi); border-radius: 12px; padding: 10px 12px; font-size: 12.5px;
+        box-shadow: var(--pop-shadow); color: var(--fg); min-width: 190px; z-index: 2; }
+      .tip-head { font-weight: 600; font-family: var(--mono); margin-bottom: 3px; }
+      .tip-row { display: grid; grid-template-columns: 10px minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+      .tip-row i { width: 10px; height: 3px; border-radius: 2px; background: var(--c, transparent); }
+      .tip-row span { color: var(--fg-2); }
+      .tip-row b { font-family: var(--mono); font-weight: 500; text-align: right; }
+
+      /* Planned windows */
+      .windows { display: flex; flex-direction: column; gap: 8px; max-height: 560px; overflow-y: auto; }
+      .win { display: grid; grid-template-columns: 76px minmax(0, 1fr) auto; gap: 4px 14px; align-items: center; padding: 10px 12px;
+        border-radius: var(--r); background: var(--bg-2); border: 1px solid var(--border-subtle); }
+      .win .tag { font-size: 12px; font-weight: 600; text-align: center; white-space: nowrap; padding: 3px 8px; border-radius: 7px;
+        color: var(--kt, var(--k)); background: color-mix(in srgb, var(--k) 12%, transparent); border: 1px solid color-mix(in srgb, var(--k) 30%, transparent); }
+      .win b { font-weight: 600; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+      .win .r { font-size: 14px; }
+      .win .d { font-size: 12.5px; color: var(--fg-2); }
+      .win .c { display: flex; flex-direction: column; gap: 2px; text-align: right; font-size: 13px; }
+      .win .c b { font-weight: 500; }
+      .win .c small { color: var(--muted); margin-left: 1px; }
+      .win .c em { font-style: normal; color: var(--muted); font-size: 11.5px; }
+
+      /* House model */
+      .kv { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px 16px; font-size: 14px; align-items: baseline; }
+      .kv dt { color: var(--fg-2); margin: 0; }
+      .kv dd { margin: 0; text-align: right; font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
+      @container (max-width: 900px) {
+        .foot-grid { grid-template-columns: minmax(0, 1fr); }
+      }
+      @container (max-width: 620px) {
+        .power { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .card { padding: 14px; }
+        .win { grid-template-columns: auto minmax(0, 1fr); }
+        .win .c { grid-column: 1 / -1; flex-direction: row; gap: 16px; text-align: left; }
       }
     `;
   }
