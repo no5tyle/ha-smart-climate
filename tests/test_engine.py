@@ -260,6 +260,8 @@ def test_night_leaves_your_heating_alone_when_heating_is_off(mode):
 
 def test_night_window_open_stops_our_run():
     d = run(**NIGHT, hvac_mode=HvacMode.COOL, owns_ac=True, window_open=True)
+    assert d.action == Action.FAN_ONLY  # still above the night target: compressor off, fan on
+    d = run(**NIGHT, hvac_mode=HvacMode.COOL, owns_ac=True, window_open=True, indoor_c=21.5)
     assert d.action == Action.OFF
 
 
@@ -618,7 +620,7 @@ def test_2026_12_06_short_run_is_finished_before_stopping():
 
 def test_window_and_evening_still_stop_a_short_run():
     running = dict(hvac_mode=HvacMode.COOL, owns_ac=True, run_minutes=3, indoor_c=24)
-    assert run(**running, window_open=True).action == Action.OFF
+    assert run(**running, window_open=True).action == Action.FAN_ONLY  # compressor stops; fan as it's warm
     assert run(**running, after_off_time=True).action == Action.OFF
 
 
@@ -796,16 +798,29 @@ SUNNY_HOT = dict(indoor_c=24.0, outdoor_c=30.0, forecast_high_c=36.0, solar_kw=6
 
 
 def test_window_open_says_what_it_blocks():
-    d = run(**SUNNY_HOT, window_open=True)
+    d = run(**{**SUNNY_HOT, "indoor_c": 22.5}, window_open=True)
     assert (d.action, d.rule) == (Action.NONE, Rule.WINDOW_OPEN)
     assert d.details["blocked"]["rule"] == "spare_solar"
     assert d.details["blocked"]["mode"] == "cool"
     assert d.reason.startswith("Window open, holding off: Pre-cooling on spare solar")
 
 
+def test_window_blocking_a_cool_runs_the_fan_when_above_target():
+    """Simon, 15 Dec: if windows stop a planned cool, at least run the fan (above the target)."""
+    d = run(**SUNNY_HOT, window_open=True)  # 24 °C, target 23
+    assert (d.action, d.rule) == (Action.FAN_ONLY, Rule.WINDOW_OPEN)
+    assert d.reason.startswith("Window open, fan only: Pre-cooling on spare solar")
+    assert d.details["blocked"]["rule"] == "spare_solar"
+
+
+def test_window_fan_leaves_someone_elses_heating_alone():
+    d = run(**SUNNY_HOT, window_open=True, hvac_mode=HvacMode.HEAT)
+    assert d.action == Action.NONE
+
+
 def test_window_open_stopping_our_run_says_what_it_blocks():
     d = run(**SUNNY_HOT, window_open=True, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=30)
-    assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
+    assert (d.action, d.rule) == (Action.FAN_ONLY, Rule.WINDOW_OPEN)
     assert d.details["blocked"]["rule"] == "spare_solar"
 
 

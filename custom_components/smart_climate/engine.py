@@ -14,7 +14,8 @@ Rules are evaluated in priority order; the first that applies wins:
                                             Allowed with windows open and in the evening.
 4. A window is open                      -> switch off what we started, and say what
                                             the window is stopping (for a reminder to
-                                            close it).
+                                            close it). A blocked cooling run with the
+                                            house above the target runs fan only.
 5. Price spike                           -> fan only, unless far outside the range.
 6. After the evening off time            -> switch off what we started; don't start.
 7. Cheap power (spare solar, or cheap grid without draining the battery),
@@ -370,10 +371,17 @@ def _decide(i: Inputs, s: Settings) -> Decision:
 
     # 4. Windows open: don't waste energy, but only stop what we started.
     #    Note what the window is stopping, so the HA layer can ask for the windows shut.
+    #    If that's a cooling run and the house is above the target, at least move the air:
+    #    fan only, until the windows shut or the run is no longer wanted.
     if i.window_open:
         blocked = window_blocks(i, s)
-        reason = f"Window open, holding off: {blocked['reason']}" if blocked else "Window open"
-        d = stop_if_ours(Rule.WINDOW_OPEN, reason)
+        if blocked and blocked["mode"] == HvacMode.COOL and t > target and (i.owns_ac or not running):
+            d = Decision(
+                Action.FAN_ONLY, Rule.WINDOW_OPEN, f"Window open, fan only: {blocked['reason']}", details=details
+            )
+        else:
+            reason = f"Window open, holding off: {blocked['reason']}" if blocked else "Window open"
+            d = stop_if_ours(Rule.WINDOW_OPEN, reason)
         if blocked:
             d.details["blocked"] = blocked
         return d

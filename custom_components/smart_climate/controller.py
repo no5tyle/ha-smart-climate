@@ -918,6 +918,15 @@ class SmartClimateController:
             )
         elif d.rule.value in NOTIFY_RULES:
             message = f"{d.reason}."
+        elif d.rule == Rule.WINDOW_OPEN and d.action == Action.FAN_ONLY and i.hvac_mode == HvacMode.COOL:
+            # Our cooling run, cut to fan only by a window: this is the reminder too.
+            self._window_block_notified = True
+            await self._async_save()
+            blocked = d.details.get("blocked") or {}
+            message = (
+                "A window is open, so the AC is on fan only. "
+                f"Close it and I'll carry on: {_lower_first(blocked.get('reason', 'cooling'))}."
+            )
         elif d.rule == Rule.WINDOW_OPEN and d.action == Action.OFF:
             message = "Turned the AC off: a window is open."
             if blocked := d.details.get("blocked"):
@@ -972,9 +981,10 @@ class SmartClimateController:
         mode = blocked.get("mode", "cool")
         setpoint = blocked.get("setpoint_c")
         target = f" ({mode} to {setpoint:g} °C)" if setpoint is not None else ""
+        doing = "running the fan only" if d.action == Action.FAN_ONLY else "holding off"
         await self._async_notify(
             "Close the windows",
-            f"{what} {verb} open, so Smart Climate is holding off. Close up and it will start "
+            f"{what} {verb} open, so Smart Climate is {doing}. Close up and it will start "
             f"{_lower_first(blocked['reason'])}{target}.",
         )
 
