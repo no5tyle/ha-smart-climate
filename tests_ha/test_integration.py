@@ -414,3 +414,78 @@ async def test_2026_12_06_precool_holds_through_curtailment_flicker(hass: HomeAs
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get(RULE).state != "pre_cool"
+
+
+def _close_up(services) -> list[str]:
+    return [c.data["message"] for c in services["notify"] if c.data.get("title") == "Close the windows"]
+
+
+async def _five_minutes(hass: HomeAssistant, freezer) -> None:
+    freezer.tick(timedelta(minutes=5))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_close_windows_reminder_once_per_open_window(hass: HomeAssistant, services, freezer):
+    set_ac(hass, temp=26.2)
+    set_house(hass, window="on")
+    await setup_entry(hass, enabled=True)
+    assert not services["set_hvac_mode"]
+    assert hass.states.get(REASON).state.startswith("Window open, holding off: Cooling to comfort")
+    assert not _close_up(services), "waits a few minutes in case it's only a flicker"
+
+    await _five_minutes(hass, freezer)
+    assert _close_up(services) == [
+        "Kitchen Window is open, so Smart Climate is holding off. "
+        "Close up and it will start cooling to comfort (cool to 23 °C)."
+    ]
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert len(_close_up(services)) == 1, "one reminder per open-window episode"
+
+    # Shut and opened again: a new episode, so a new reminder.
+    hass.states.async_set("binary_sensor.window", "off", {"friendly_name": "Kitchen Window"})
+    await _five_minutes(hass, freezer)
+    hass.states.async_set("binary_sensor.window", "on", {"friendly_name": "Kitchen Window"})
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert len(_close_up(services)) == 2
+
+
+async def test_no_close_windows_reminder_when_nothing_is_planned(hass: HomeAssistant, services, freezer):
+    set_ac(hass, temp=22.0)
+    set_house(hass, window="on")
+    await setup_entry(hass, enabled=True)
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert not _close_up(services)
+
+
+async def test_no_close_windows_reminder_when_control_is_off(hass: HomeAssistant, services, freezer):
+    set_ac(hass, temp=26.2)
+    set_house(hass, window="on")
+    await setup_entry(hass)
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert not _close_up(services)
+
+
+async def test_turning_our_run_off_for_a_window_is_the_reminder(hass: HomeAssistant, services, freezer):
+    set_ac(hass, temp=26.2)
+    set_house(hass)
+    await setup_entry(hass, enabled=True)
+    set_ac(hass, mode="cool", temp=26.2, setpoint=23)
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.window", "on", {"friendly_name": "Kitchen Window"})
+    await hass.async_block_till_done()
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=5))
+    await hass.async_block_till_done()
+    assert services["set_hvac_mode"][-1].data["hvac_mode"] == "off"
+    messages = [c.data["message"] for c in services["notify"]]
+    assert any(
+        m.startswith("Turned the AC off: a window is open. Close it and I'll carry on: cooling to comfort")
+        for m in messages
+    )
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert not _close_up(services), "already asked when it switched off"

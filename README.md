@@ -22,7 +22,7 @@ rule that applies wins:
 | 1 | No indoor temperature | Do nothing |
 | 2 | Night and the AC is off | Leave it off; never start the AC at night |
 | 3 | Paid to import (negative price while importing, or exports cost money) | Run hard: cool to the bottom of the range (fan high), or with heating on in heating season heat to the middle. Allowed with windows open and in the evening. Skipped when the house is already at or below the bottom of the range and not heating (the AC would only run its fan), and never cools on a cool day |
-| 4 | A window is open | Switch off what Smart Climate started (a run started while a window was already open, i.e. being paid, first finishes its 15-minute minimum) |
+| 4 | A window is open | Switch off what Smart Climate started (a run started while a window was already open, i.e. being paid, first finishes its 15-minute minimum). If the rules below would otherwise cool or heat, the reason says so ("Window open, holding off: ...") and, with Control on, a "Close the windows" phone notification goes out once the block has held about 5 minutes: once per open-window episode, and not when the window opened during our run (that "Turned the AC off" notice asks instead) |
 | 5 | Price spike (retailer flag or price over the spike setting) | Fan only, unless more than 2 °C outside the range (never starts the AC in the evening) |
 | 6 | After the evening off time (default 18:00) until sunrise | At the off time, switch the AC off whoever started it; then don't start it |
 | 7 | Cheap power: spare solar, or grid at or below the cheap price without draining the battery, once it's warmer outside than in, and not on a cool day | Pre-cool to the bottom of the range. If the price forecast shows an expensive period within the look-ahead window, start sooner (from the middle of the range on any day, or on hot days). With heating on, pre-heat in heating season. A pre-cool Smart Climate started keeps going for 15 minutes after the cheap power stops, so flickering curtailment doesn't flip it between pre-cooling and comfort |
@@ -72,7 +72,7 @@ air conditioner is required; each extra entity enables more rules:
 | Grid power, solar power, battery level | Spare-solar pre-cooling (W or kW; grid positive = importing, or tick the invert box) |
 | Battery power | Coasting when the battery is powering the house (discharge sold to the grid doesn't count) (W or kW; positive = discharging, or tick the invert box) |
 | Price forecast | Pre-cooling before expensive periods (a sensor with a `forecasts` list, e.g. Amber's General Forecast) |
-| Windows | Stops runs it started when a window opens; warns when the AC runs with one open |
+| Windows | Stops runs it started when a window opens; warns when the AC runs with one open; asks you to close up when an open window is stopping a planned run |
 | Night mode switches | Night range; never starts the AC at night |
 | Weather | Today's forecast high (hot days, cool days, heating season) and outdoor temperature |
 | Notify service | Phone notifications |

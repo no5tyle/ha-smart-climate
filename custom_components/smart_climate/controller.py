@@ -58,6 +58,7 @@ from .const import (
     FORECAST_REFRESH_MINUTES,
     NOTIFY_RULES,
     STORAGE_VERSION,
+    WINDOW_BLOCK_NOTIFY_SECONDS,
 )
 from .engine import STORE_COOL_RULES, Action, Decision, HvacMode, Inputs, Rule, Settings, decide
 from .house import HouseLearner
@@ -147,6 +148,8 @@ class SmartClimateController:
         self._listeners: list[Callable[[], None]] = []
         self._own_contexts: list[str] = []
         self._notified_rule: Rule | None = None
+        self._window_block_since: float | None = None  # when an open window started blocking a run
+        self._window_block_notified = False  # asked to close the windows this open-window episode
 
     # ------------------------------------------------------------------ setup
 
@@ -777,6 +780,7 @@ class SmartClimateController:
             if decision.rule != self._notified_rule:
                 self._notified_rule = decision.rule
                 await self._async_notify_decision(decision, inputs)
+            await self._async_check_window_block(decision, inputs)
         self._notify_listeners()
 
     def _context(self) -> Context:
@@ -913,6 +917,10 @@ class SmartClimateController:
             message = f"{d.reason}."
         elif d.rule == Rule.WINDOW_OPEN and d.action == Action.OFF:
             message = "Turned the AC off: a window is open."
+            if blocked := d.details.get("blocked"):
+                # This is the close-the-windows reminder for this episode too.
+                self._window_block_notified = True
+                message += f" Close it and I'll carry on: {_lower_first(blocked['reason'])}."
         elif d.rule == Rule.COOLER_OUTSIDE and d.action == Action.OFF:
             message = (
                 f"Turned the AC off: it's {i.outdoor_c:g} °C outside and {i.indoor_c:g} °C inside. "
@@ -923,6 +931,41 @@ class SmartClimateController:
         else:
             return
         await self._async_notify("Smart Climate", message)
+
+    # ---------------------------------------------------- close the windows
+
+    async def _async_check_window_block(self, d: Decision, i: Inputs) -> None:
+        """Ask once per open-window episode to close up when a window stops a planned run.
+
+        The block has to hold for a few minutes first, so a run that only flickers into
+        view (curtailment on and off, a price at the edge) doesn't send a reminder.
+        """
+        if not i.window_open:
+            self._window_block_since, self._window_block_notified = None, False
+            return
+        blocked = d.details.get("blocked")
+        if not blocked:
+            self._window_block_since = None
+            return
+        if self._window_block_notified:
+            return
+        now = dt_util.utcnow().timestamp()
+        if self._window_block_since is None:
+            self._window_block_since = now
+        if now - self._window_block_since < WINDOW_BLOCK_NOTIFY_SECONDS:
+            return
+        self._window_block_notified = True
+        names = [s.name for s in map(self._state, self.options.get(CONF_WINDOWS) or []) if s and is_on(s.state)]
+        what = ", ".join(names) or "A window"
+        verb = "is" if len(names) <= 1 else "are"
+        mode = blocked.get("mode", "cool")
+        setpoint = blocked.get("setpoint_c")
+        target = f" ({mode} to {setpoint:g} °C)" if setpoint is not None else ""
+        await self._async_notify(
+            "Close the windows",
+            f"{what} {verb} open, so Smart Climate is holding off. Close up and it will start "
+            f"{_lower_first(blocked['reason'])}{target}.",
+        )
 
     # --------------------------------------------------------- window warning
 
@@ -1034,3 +1077,8 @@ def _ac_state(state: State) -> AcState:
         setpoint=to_float(state.attributes.get("temperature")),
         fan=state.attributes.get("fan_mode"),
     )
+
+
+def _lower_first(text: str) -> str:
+    """'Pre-cooling on spare solar' -> 'pre-cooling on spare solar'."""
+    return text[:1].lower() + text[1:]

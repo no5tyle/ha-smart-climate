@@ -788,3 +788,43 @@ def test_window_opened_during_a_run_still_stops_it_at_once():
     assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
     d = run(**PAID_RUN_WINDOWS_OPEN, run_minutes=5)
     assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
+
+
+# --- Open windows blocking a run (reminder to close up) -----------------------
+
+SUNNY_HOT = dict(indoor_c=24.0, outdoor_c=30.0, forecast_high_c=36.0, solar_kw=6.0, grid_kw=-4.0, battery_pct=95)
+
+
+def test_window_open_says_what_it_blocks():
+    d = run(**SUNNY_HOT, window_open=True)
+    assert (d.action, d.rule) == (Action.NONE, Rule.WINDOW_OPEN)
+    assert d.details["blocked"]["rule"] == "spare_solar"
+    assert d.details["blocked"]["mode"] == "cool"
+    assert d.reason.startswith("Window open, holding off: Pre-cooling on spare solar")
+
+
+def test_window_open_stopping_our_run_says_what_it_blocks():
+    d = run(**SUNNY_HOT, window_open=True, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=30)
+    assert (d.action, d.rule) == (Action.OFF, Rule.WINDOW_OPEN)
+    assert d.details["blocked"]["rule"] == "spare_solar"
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        dict(indoor_c=23.0, outdoor_c=15.0),  # cooler outside: an open window is the right call
+        dict(indoor_c=22.0, solar_kw=0.0, grid_kw=0.5, battery_pct=60),  # comfortable, nothing planned
+        dict(hvac_mode=HvacMode.COOL),  # someone else is cooling: not ours to block
+        dict(night=True),  # night with the AC off: never starts it anyway
+    ],
+)
+def test_window_open_blocks_nothing_when_no_run_is_wanted(changes):
+    d = run(**{**SUNNY_HOT, **changes}, window_open=True)
+    assert d.rule == Rule.WINDOW_OPEN or d.rule == Rule.NIGHT_OFF
+    assert "blocked" not in d.details
+
+
+def test_window_shut_has_no_block():
+    d = run(**SUNNY_HOT)
+    assert d.rule == Rule.SPARE_SOLAR
+    assert "blocked" not in d.details

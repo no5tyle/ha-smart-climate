@@ -12,7 +12,9 @@ Rules are evaluated in priority order; the first that applies wins:
                                             or (heating, if enabled) heat to the middle.
                                             No cooling on a cool day.
                                             Allowed with windows open and in the evening.
-4. A window is open                      -> switch off what we started.
+4. A window is open                      -> switch off what we started, and say what
+                                            the window is stopping (for a reminder to
+                                            close it).
 5. Price spike                           -> fan only, unless far outside the range.
 6. After the evening off time            -> switch off what we started; don't start.
 7. Cheap power (spare solar, or cheap grid without draining the battery),
@@ -260,6 +262,23 @@ def choose_fan(i: Inputs, s: Settings, d: Decision) -> tuple[str, str]:
     return FAN_MEDIUM, f"Closing in: {gap:.1f} °C to go"
 
 
+def window_blocks(i: Inputs, s: Settings) -> dict | None:
+    """What Smart Climate would run if the windows were shut, or None if nothing.
+
+    Only a cooling or heating run counts. When outside is cooler, or the house is
+    comfortable, an open window isn't in the way, so there's nothing to ask for.
+    A run someone else has going isn't blocked: Smart Climate leaves it alone.
+    """
+    if not i.window_open:
+        return None
+    alt = _decide(replace(i, window_open=False), s)
+    if alt.action != Action.RUN or alt.mode not in (HvacMode.COOL, HvacMode.HEAT, HvacMode.HEAT_COOL):
+        return None
+    if i.hvac_mode == alt.mode and not i.owns_ac:
+        return None
+    return {"rule": alt.rule.value, "reason": alt.reason, "mode": alt.mode.value, "setpoint_c": alt.setpoint_c}
+
+
 def _decide(i: Inputs, s: Settings) -> Decision:
     """The rules, in priority order (see the module docstring)."""
 
@@ -350,8 +369,14 @@ def _decide(i: Inputs, s: Settings) -> Decision:
         return run(Rule.PAID_TO_IMPORT, f"Paid to use power ({price}){suffix}", HvacMode.COOL, low, "high")
 
     # 4. Windows open: don't waste energy, but only stop what we started.
+    #    Note what the window is stopping, so the HA layer can ask for the windows shut.
     if i.window_open:
-        return stop_if_ours(Rule.WINDOW_OPEN, "Window open")
+        blocked = window_blocks(i, s)
+        reason = f"Window open, holding off: {blocked['reason']}" if blocked else "Window open"
+        d = stop_if_ours(Rule.WINDOW_OPEN, reason)
+        if blocked:
+            d.details["blocked"] = blocked
+        return d
 
     # 5. Price spike. Don't start the AC for it in the evening.
     if i.price_spike or i.import_price >= s.spike_price:

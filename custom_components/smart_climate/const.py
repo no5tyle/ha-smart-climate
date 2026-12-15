@@ -35,6 +35,9 @@ CONF_WINDOW_DELAY_SECONDS = "window_delay_seconds"
 DEFAULT_MANUAL_HOLD_MINUTES = 120
 DEFAULT_INTERVAL_MINUTES = 5
 DEFAULT_WINDOW_DELAY_SECONDS = 60
+# An open window must block a planned run this long before asking to close up (the
+# 5-minute check interval means the reminder comes about 5 minutes in).
+WINDOW_BLOCK_NOTIFY_SECONDS = 240
 
 # How often to refresh the daily forecast
 FORECAST_REFRESH_MINUTES = 30
