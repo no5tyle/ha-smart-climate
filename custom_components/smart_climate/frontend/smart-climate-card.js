@@ -355,7 +355,7 @@ class SmartClimateCard extends HTMLElement {
 
     if (this._board()) {
       this._renderBoard(snap, windows, updated);
-    } else this.shadowRoot.innerHTML = `
+    } else this._apply(`
       <style>${this._css()}</style>
       <ha-card>
         <div class="wrap">
@@ -366,7 +366,7 @@ class SmartClimateCard extends HTMLElement {
           <section class="card">
             <div class="card-h"><h2>Plan</h2><span class="meta">Last ${esc(this._config.hours_back)} h and the forecast ahead</span></div>
             <div class="legend">${this._legend(windows)}</div>
-            <div class="chart" id="chart"></div>
+            <div class="chart" id="chart" style="min-height:${this._chartH || 0}px"></div>
           </section>
           <div class="foot-grid">
             <section class="card">
@@ -377,7 +377,7 @@ class SmartClimateCard extends HTMLElement {
             ${this._houseModel(snap)}
           </div>
         </div>
-      </ha-card>`;
+      </ha-card>`);
     const chart = this.shadowRoot.getElementById('chart');
     try {
       this._drawChart(chart, snap, slots);
@@ -386,6 +386,45 @@ class SmartClimateCard extends HTMLElement {
       console.error('Smart Climate card: chart failed', err);
       chart.innerHTML = `<p class="empty">The chart couldn’t be drawn: ${esc(err?.message || err)}</p>`;
     }
+  }
+
+  // Update the shadow DOM in place: only nodes that changed are touched, so
+  // a tap on a control doesn't rebuild the page under your finger (which
+  // lost the scroll position in some browsers). The chart keeps its element
+  // and is redrawn inside it.
+  _apply(html) {
+    const root = this.shadowRoot;
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    if (!root.firstChild) {
+      root.appendChild(tpl.content);
+      return;
+    }
+    const morph = (a, b) => {
+      if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) {
+        a.replaceWith(b);
+        return;
+      }
+      if (a.nodeType !== Node.ELEMENT_NODE) {
+        if (a.nodeValue !== b.nodeValue) a.nodeValue = b.nodeValue;
+        return;
+      }
+      for (const { name } of [...a.attributes]) if (!b.hasAttribute(name)) a.removeAttribute(name);
+      for (const { name, value } of [...b.attributes]) if (a.getAttribute(name) !== value) a.setAttribute(name, value);
+      if (a.nodeName === 'INPUT' && a.value !== b.getAttribute('value') && a !== root.activeElement) a.value = b.getAttribute('value') ?? '';
+      if (a.id === 'chart') return;
+      morphChildren(a, b);
+    };
+    const morphChildren = (a, b) => {
+      const ac = [...a.childNodes];
+      const bc = [...b.childNodes];
+      if (ac.length !== bc.length) {
+        a.replaceChildren(...bc);
+        return;
+      }
+      ac.forEach((n, i) => morph(n, bc[i]));
+    };
+    morphChildren(root, tpl.content);
   }
 
   // ---------------------------------------------------------------- board
@@ -460,7 +499,7 @@ class SmartClimateCard extends HTMLElement {
       2: [['ac', 'zones', 'sc', 'comfort'], ['windows', 'thresholds', 'house']],
       1: [['ac', 'sc', 'windows', 'zones', 'comfort', 'thresholds', 'house']],
     }[this._lanes()];
-    this.shadowRoot.innerHTML = `
+    this._apply(`
       <style>${this._css()}</style>
       <ha-card class="board">
         <div class="wrap">
@@ -471,13 +510,13 @@ class SmartClimateCard extends HTMLElement {
           <section class="card">
             <div class="card-h"><h2>Plan</h2><span class="meta">Last ${esc(this._config.hours_back)} h and the forecast ahead</span></div>
             <div class="legend">${this._legend(windows)}</div>
-            <div class="chart" id="chart"></div>
+            <div class="chart" id="chart" style="min-height:${this._chartH || 0}px"></div>
           </section>
           <div class="lanes" style="--lanes:${layout.length}">
             ${layout.map((lane) => `<div class="lane">${lane.map((k) => cards[k]).join('')}</div>`).join('')}
           </div>
         </div>
-      </ha-card>`;
+      </ha-card>`);
   }
 
   // Value shown for an entity: a pending (just sent) value wins for 8 s.
@@ -1145,6 +1184,9 @@ class SmartClimateCard extends HTMLElement {
     const hit = add('rect', { x: L, y: 0, width: plotW, height: axisY, fill: 'transparent' });
     host.innerHTML = '';
     host.appendChild(svg);
+    // Keep the chart's height reserved across re-renders: an empty chart
+    // shrinks the page for a moment and the browser scrolls back to the top.
+    this._chartH = Math.ceil(svg.getBoundingClientRect().height) || this._chartH;
     const tip = document.createElement('div');
     tip.className = 'tip';
     host.appendChild(tip);
