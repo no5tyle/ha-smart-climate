@@ -140,9 +140,7 @@ class HouseLearner:
             sun_pts = series(sun_id, lambda s: power_kw(s.state, unit(s)))
         else:  # no solar estimate: the weather's UV index stands in for the sun
             sun_pts = series(o.get(CONF_WEATHER), lambda s: to_float(s.attributes.get("uv_index")))
-        off_pts = [
-            (t, None if s.state in ("unavailable", "unknown") else s.state in ("off", "fan_only")) for t, s in climate
-        ]
+        off_pts = [(t, ac_off_for_learning(s.state)) for t, s in climate]
         cooling_pts = [(t, s.state == "cool") for t, s in climate]
         window_pts = sorted(p for w in windows for p in series(w, lambda s: is_on(s.state)))
 
@@ -209,6 +207,18 @@ class HouseLearner:
         _LOGGER.info("Smart Climate house model: %s", model)
         await self._store.async_save(self.as_dict())
         self.controller.schedule_evaluate(delay=1)
+
+
+def ac_off_for_learning(state: str) -> bool | None:
+    """Whether a climate state counts as "AC off" for the house model (None: unknown).
+
+    Fan only doesn't count: it now runs while open windows block a cooling run, and
+    stirring the house changes how fast it follows the outside, so it would muddy
+    both the shut and the open-window fits. Those spans are left out.
+    """
+    if state in ("unavailable", "unknown"):
+        return None
+    return state == "off"
 
 
 def _open_status(model: HouseModel) -> str:

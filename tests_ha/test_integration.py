@@ -529,3 +529,13 @@ async def test_2026_12_15_restart_with_window_open_does_not_ask_again(hass: Home
     await _five_minutes(hass, freezer)
     await _five_minutes(hass, freezer)
     assert len(_close_up(services)) == 1
+
+
+def test_fan_only_is_not_learned_as_ac_off():
+    """Fan only while windows block a cool (0.15.0) must not count as the house drifting on its own."""
+    from custom_components.smart_climate.house import ac_off_for_learning
+
+    assert ac_off_for_learning("off") is True
+    assert ac_off_for_learning("fan_only") is False
+    assert ac_off_for_learning("cool") is False
+    assert ac_off_for_learning("unavailable") is None

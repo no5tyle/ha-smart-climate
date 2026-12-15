@@ -176,7 +176,7 @@ to up to 30 days of Home Assistant's history (as much as the recorder keeps; its
 
     warming with the AC off (°C/h) = loss × (outside − inside) + sun × solar kW + offset
 
-It uses only periods when the AC has been off for 45 minutes and the windows are shut.
+It uses only periods when the AC has been off (fan only doesn't count) for 45 minutes and the windows are shut.
 
 **Open windows and wind.** With a window open the house follows the outside temperature
 faster (it heats up faster on a hot day and cools down faster on a cool evening), and

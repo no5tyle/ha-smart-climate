@@ -11,7 +11,7 @@ AC's return-air sensor. Three numbers, fitted by least squares from the last
 couple of weeks of history; refitted nightly.
 
 Samples are taken only when the AC has been off for a while (the return-air
-sensor rebounds after a run) and the windows are shut.
+sensor rebounds after a run; fan only doesn't count as off) and the windows are shut.
 
 With windows open the house follows the outside temperature faster, and faster
 again in a breeze. That is learned separately, from the spans when the windows
