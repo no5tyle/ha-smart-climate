@@ -190,6 +190,8 @@ class SmartClimateController:
         if (today := saved.get("today")) and today.get("date") == dt_util.now().date().isoformat():
             self.today = today
         self._energy_last = to_float(saved.get("energy_last"))
+        # Kept across restarts so a restart with the windows still open doesn't ask again.
+        self._window_block_notified = bool(saved.get("window_block_notified", False))
         await self.house.async_load()
 
         # Only the decision-relevant inputs; noisy power sensors are read on the timer.
@@ -229,6 +231,7 @@ class SmartClimateController:
                 "last_command": asdict(cmd) if cmd else None,
                 "today": self.today,
                 "energy_last": self._energy_last,
+                "window_block_notified": self._window_block_notified,
             }
         )
 
@@ -920,6 +923,7 @@ class SmartClimateController:
             if blocked := d.details.get("blocked"):
                 # This is the close-the-windows reminder for this episode too.
                 self._window_block_notified = True
+                await self._async_save()
                 message += f" Close it and I'll carry on: {_lower_first(blocked['reason'])}."
         elif d.rule == Rule.COOLER_OUTSIDE and d.action == Action.OFF:
             message = (
@@ -941,7 +945,13 @@ class SmartClimateController:
         view (curtailment on and off, a price at the edge) doesn't send a reminder.
         """
         if not i.window_open:
-            self._window_block_since, self._window_block_notified = None, False
+            self._window_block_since = None
+            # A new episode starts only once the windows are seen shut, not while a sensor
+            # is still unknown after a restart.
+            states = [self._state(e) for e in self.options.get(CONF_WINDOWS) or []]
+            if self._window_block_notified and states and all(st and st.state == "off" for st in states):
+                self._window_block_notified = False
+                await self._async_save()
             return
         blocked = d.details.get("blocked")
         if not blocked:
@@ -955,6 +965,7 @@ class SmartClimateController:
         if now - self._window_block_since < WINDOW_BLOCK_NOTIFY_SECONDS:
             return
         self._window_block_notified = True
+        await self._async_save()
         names = self._open_window_names()
         what = ", ".join(names) or "A window"
         verb = "is" if len(names) <= 1 else "are"

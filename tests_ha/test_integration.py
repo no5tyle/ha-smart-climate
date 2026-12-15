@@ -502,3 +502,24 @@ async def test_close_windows_reminder_names_the_windows_inside_a_group(hass: Hom
     await setup_entry(hass, enabled=True)
     await _five_minutes(hass, freezer)
     assert _close_up(services)[0].startswith("Bedroom Window is open, so Smart Climate is holding off.")
+
+
+async def test_2026_12_15_restart_with_window_open_does_not_ask_again(hass: HomeAssistant, services, freezer):
+    """15 Dec: HA restarted four times in 90 minutes with the bedroom window open all morning.
+
+    Each restart would have started a new episode and asked again. The window sensor goes
+    unavailable/unknown during a restart; only seeing it shut starts a new episode.
+    """
+    set_ac(hass, temp=26.2)
+    set_house(hass, window="on")
+    entry = await setup_entry(hass, enabled=True)
+    await _five_minutes(hass, freezer)
+    assert len(_close_up(services)) == 1
+
+    hass.states.async_set("binary_sensor.window", "unknown", {"friendly_name": "Kitchen Window"})
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    hass.states.async_set("binary_sensor.window", "on", {"friendly_name": "Kitchen Window"})
+    await _five_minutes(hass, freezer)
+    await _five_minutes(hass, freezer)
+    assert len(_close_up(services)) == 1
