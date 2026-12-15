@@ -489,3 +489,16 @@ async def test_turning_our_run_off_for_a_window_is_the_reminder(hass: HomeAssist
     await _five_minutes(hass, freezer)
     await _five_minutes(hass, freezer)
     assert not _close_up(services), "already asked when it switched off"
+
+
+async def test_close_windows_reminder_names_the_windows_inside_a_group(hass: HomeAssistant, services, freezer):
+    """Simon's windows are one group (binary_sensor.windows); name the open ones, not "Windows"."""
+    set_ac(hass, temp=26.2)
+    set_house(hass)
+    hass.states.async_set("binary_sensor.bedroom", "on", {"friendly_name": "Bedroom Window"})
+    hass.states.async_set("binary_sensor.study", "off", {"friendly_name": "Study Window"})
+    group = {"friendly_name": "Windows", "entity_id": ["binary_sensor.bedroom", "binary_sensor.study"]}
+    hass.states.async_set("binary_sensor.window", "on", group)
+    await setup_entry(hass, enabled=True)
+    await _five_minutes(hass, freezer)
+    assert _close_up(services)[0].startswith("Bedroom Window is open, so Smart Climate is holding off.")

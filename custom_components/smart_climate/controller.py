@@ -955,7 +955,7 @@ class SmartClimateController:
         if now - self._window_block_since < WINDOW_BLOCK_NOTIFY_SECONDS:
             return
         self._window_block_notified = True
-        names = [s.name for s in map(self._state, self.options.get(CONF_WINDOWS) or []) if s and is_on(s.state)]
+        names = self._open_window_names()
         what = ", ".join(names) or "A window"
         verb = "is" if len(names) <= 1 else "are"
         mode = blocked.get("mode", "cool")
@@ -966,6 +966,18 @@ class SmartClimateController:
             f"{what} {verb} open, so Smart Climate is holding off. Close up and it will start "
             f"{_lower_first(blocked['reason'])}{target}.",
         )
+
+    def _open_window_names(self) -> list[str]:
+        """Names of the open windows, looking inside a group to name the actual windows."""
+        names: list[str] = []
+        for state in map(self._state, self.options.get(CONF_WINDOWS) or []):
+            if not state or not is_on(state.state):
+                continue
+            members = [m for m in map(self._state, state.attributes.get("entity_id") or []) if m and is_on(m.state)]
+            for name in [m.name for m in members] or [state.name]:
+                if name not in names:
+                    names.append(name)
+        return names
 
     # --------------------------------------------------------- window warning
 
