@@ -89,6 +89,8 @@ It creates one device with:
   (app, Apple Home, wall panel), it leaves the AC alone for 2 hours (configurable).
 - Comfort range and target numbers (day/night min/max/target) and threshold numbers (spike price, solar
   surplus, heating-season and outdoor limits, cheap price, look-ahead hours, cooler-outside margin).
+- **Planned AC power** and **House load without AC** sensors, for a battery optimiser such as
+  PowerSync (see [The AC in a battery optimiser's load forecast](#the-ac-in-a-battery-optimisers-load-forecast)).
 - A diagnostics download with the configuration, latest inputs, decision and command history.
 
 It tells its own changes from manual ones by remembering what it asked for, because some
@@ -103,6 +105,7 @@ custom_components/smart_climate/
     readings.py      State parsing and unit conversion (pure Python)
     controller.py    Reads entities, asks the engine, drives the AC, notifications
     config_flow.py   Setup and options screens
+    acload.py        House load without the AC, and the AC's planned draw (pure Python)
     switch.py number.py sensor.py button.py diagnostics.py
 tests/               Pure-Python tests, no Home Assistant needed
 tests_ha/            End-to-end tests in Home Assistant's test harness
@@ -208,3 +211,32 @@ its power is ignored, the gap isn't counted in today's total, and diagnostics sh
 being curtailed counts as free power: the AC pre-cools regardless of the solar and
 battery readings, which wobble while the battery balances. Battery flows under
 0.5 kW never count as running on the battery.
+
+## The AC in a battery optimiser's load forecast
+
+A battery optimiser that learns the house's load from history (PowerSync does) sees an
+"average AC day": it expects the AC at the times it usually ran, not when Smart Climate's
+plan will run it. Two sensors let it see the AC separately:
+
+- **House load without AC** (kW): solar + grid import + battery discharge, less what the AC
+  draws now, never below zero. Updated every 30 seconds. It needs the grid power sensor
+  (solar and battery power count as 0 when not set). While the AC power meter has dropped out
+  (no report for 30 minutes) it is unavailable if the AC may be running, and the whole
+  house load while the AC is off.
+- **Planned AC power** (kW): the AC's planned draw now, with a `planned_load` attribute
+  listing `{start, end, power_kw}` windows from now to 48 hours ahead (not recorded). The
+  plan's periods come first, each at what the AC was learned to draw in that kind of period
+  (blast, pre-cool, hold, coast and so on) at that outdoor temperature (5 °C bands). Past the
+  plan's end (it runs to about 04:30), each half-hour gets the AC's typical draw for that hour
+  of the day. With **Control** off only the typical day is used.
+
+The draws are learned nightly with the house model, from the AC power sensor and the Plan
+sensor's history while Control was on (a kind needs 2 hours of data, an hour of the day 8
+quarter-hours). Until then a pre-cool or blast counts as the AC's learned cooling draw (3 kW
+before that's learned), a hold as half, a coast as a quarter, and a price spike, open-up or
+evening as nothing. The learning status is the sensor's `learned` attribute.
+
+In PowerSync, point the optimiser's load sensor at **House load without AC** and its planned
+EV load sensor at **Planned AC power**, together, once the first has about a week of history
+(PowerSync learns the load from it). Changing only one counts the AC twice or not at all.
+PowerSync reads the planned load only in its optimiser.

@@ -539,3 +539,127 @@ def test_fan_only_is_not_learned_as_ac_off():
     assert ac_off_for_learning("fan_only") is False
     assert ac_off_for_learning("cool") is False
     assert ac_off_for_learning("unavailable") is None
+
+
+PLANNED = "sensor.smart_climate_ac_planned_ac_power"
+HOUSE_LOAD = "sensor.smart_climate_ac_house_load_without_ac"
+
+
+async def _entry_with_ac_meter(hass: HomeAssistant, ac_w: str = "3900"):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.smart_climate.const import CONF_AC_POWER, CONF_BATTERY_POWER
+
+    from .conftest import OPTIONS
+
+    hass.states.async_set("sensor.ac_power", ac_w, {"unit_of_measurement": "W"})
+    hass.states.async_set("sensor.battery_power", "-2.076", {"unit_of_measurement": "kW"})
+    options = {**OPTIONS, CONF_AC_POWER: "sensor.ac_power", CONF_BATTERY_POWER: "sensor.battery_power"}
+    entry = MockConfigEntry(domain=DOMAIN, title="Smart Climate AC", data={}, options=options, unique_id=CLIMATE)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def test_house_load_without_ac_takes_the_ac_off(hass: HomeAssistant, services, freezer):
+    """The 16 Dec numbers: 7.001 kW solar, 0.033 kW import, 2.076 kW into the battery, AC 3.9 kW."""
+    set_ac(hass, mode="cool", temp=24)
+    set_house(hass, solar_kw=7.001, grid_kw=0.033)
+    await _entry_with_ac_meter(hass)
+    state = hass.states.get(HOUSE_LOAD)
+    assert float(state.state) == 1.058
+    assert state.attributes["unit_of_measurement"] == "kW"
+    assert state.attributes["state_class"] == "measurement"
+
+    # The meter drops out while cooling: no number rather than a wrong one.
+    for _ in range(7):
+        freezer.tick(timedelta(minutes=5))
+        set_house(hass, solar_kw=7.001, grid_kw=0.033)
+        async_fire_time_changed(hass)
+        await hass.async_block_till_done()
+    assert hass.states.get(HOUSE_LOAD).state == "unavailable"
+
+    # With the AC off there's nothing to take off.
+    set_ac(hass, mode="off", temp=24)
+    freezer.tick(timedelta(seconds=31))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert float(hass.states.get(HOUSE_LOAD).state) == round(7.001 + 0.033 - 2.076, 3)
+
+
+async def test_planned_ac_power_follows_the_plan(hass: HomeAssistant, services, forecast_high):
+    """Pre-cool now, then the rest of the plan; 48 hours of windows in PowerSync's planned-load format."""
+    from custom_components.smart_climate.const import CONF_EXPORT_FORECAST, CONF_PRICE_FORECAST
+
+    forecast_high["value"] = 33
+    set_ac(hass, temp=23)
+    set_house(hass, price=0.25)
+    start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0)
+    prices = [0.05, 0.05, 0.30, 0.30, 0.40, 0.40, 9.0, 9.0] + [0.30] * 20
+    hass.states.async_set(
+        "sensor.price_forecast",
+        "0.25",
+        {
+            "forecasts": [
+                {
+                    "per_kwh": p,
+                    "start_time": (start + timedelta(minutes=30 * i)).isoformat(),
+                    "end_time": (start + timedelta(minutes=30 * (i + 1))).isoformat(),
+                    "spike_status": "spike" if p > 1 else "none",
+                }
+                for i, p in enumerate(prices)
+            ]
+        },
+    )
+    hass.states.async_set("sensor.feed_in_forecast", "0.05", {"forecasts": []})
+    entry = await _entry_with_ac_meter(hass, ac_w="0")
+    hass.config_entries.async_update_entry(
+        entry,
+        options={
+            **entry.options,
+            CONF_PRICE_FORECAST: "sensor.price_forecast",
+            CONF_EXPORT_FORECAST: "sensor.feed_in_forecast",
+        },
+    )
+    await hass.async_block_till_done()
+    controller = hass.config_entries.async_entries("smart_climate")[0].runtime_data
+    await hass.services.async_call("switch", "turn_on", {"entity_id": SWITCH}, blocking=True)
+    await controller.async_evaluate()
+    await hass.async_block_till_done()
+
+    state = hass.states.get(PLANNED)
+    assert state.attributes["unit_of_measurement"] == "kW"
+    windows = state.attributes["planned_load"]
+    assert float(state.state) == 3.0  # pre-cool at the default 3 kW until the draw is learned
+    assert windows[0]["power_kw"] == 3.0
+    assert windows[0]["start"] == dt_util.utcnow().isoformat()
+    assert windows[-1]["end"] == (dt_util.utcnow() + timedelta(hours=48)).isoformat()
+    for a, b in zip(windows, windows[1:], strict=False):
+        assert a["end"] == b["start"]
+    assert 0.0 in [w["power_kw"] for w in windows]  # the spike and the evening
+
+    # Control off: the plan isn't what the AC will do, so only the typical day (nothing learned: 0).
+    await hass.services.async_call("switch", "turn_off", {"entity_id": SWITCH}, blocking=True)
+    await hass.async_block_till_done()
+    state = hass.states.get(PLANNED)
+    assert float(state.state) == 0.0
+    assert [w["power_kw"] for w in state.attributes["planned_load"]] == [0.0]
+
+
+async def test_house_load_sensor_needs_a_grid_meter(hass: HomeAssistant, services):
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+
+    from custom_components.smart_climate.const import CONF_GRID_POWER
+
+    from .conftest import OPTIONS
+
+    set_ac(hass)
+    set_house(hass)
+    options = {k: v for k, v in OPTIONS.items() if k != CONF_GRID_POWER}
+    entry = MockConfigEntry(domain=DOMAIN, title="Smart Climate AC", data={}, options=options, unique_id=CLIMATE)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(HOUSE_LOAD) is None
+    assert hass.states.get(PLANNED) is not None

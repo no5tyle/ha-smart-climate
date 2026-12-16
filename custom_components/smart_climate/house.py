@@ -12,10 +12,12 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, State
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_time_change
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
+from .acload import AcLoadModel, learn_ac_load
 from .const import (
     CONF_AC_POWER,
     CONF_CURTAILMENT,
@@ -48,6 +50,8 @@ class HouseLearner:
         self.model: HouseModel | None = None
         self.fitted_at: datetime | None = None
         self.status = "Not learned yet"
+        self.ac_load: AcLoadModel | None = None  # what the AC draws in each kind of plan period
+        self.ac_load_status = "Not learned yet"
         self._store: Store = Store(hass, 1, f"{DOMAIN}.{controller.entry.entry_id}.house")
 
     async def async_load(self) -> None:
@@ -57,6 +61,8 @@ class HouseLearner:
         if fitted := saved.get("fitted_at"):
             self.fitted_at = dt_util.parse_datetime(fitted)
         self.status = saved.get("status", self.status)
+        self.ac_load = AcLoadModel.from_dict(saved.get("ac_load"))
+        self.ac_load_status = saved.get("ac_load_status", self.ac_load_status)
 
     def schedule(self) -> list[CALLBACK_TYPE]:
         """Learn shortly after start, then every night at 03:15."""
@@ -74,7 +80,12 @@ class HouseLearner:
             "model": self.model.as_dict() if self.model else None,
             "fitted_at": self.fitted_at.isoformat() if self.fitted_at else None,
             "status": self.status,
+            "ac_load_status": self.ac_load_status,
         }
+
+    def _saved(self) -> dict:
+        """What the store keeps: the summary plus the AC load model (too big for attributes)."""
+        return {**self.as_dict(), "ac_load": self.ac_load.as_dict() if self.ac_load else None}
 
     async def _history(self, entity_ids: list[str], start: datetime, end: datetime) -> dict[str, list[State]]:
         from homeassistant.components.recorder import get_instance, history
@@ -111,7 +122,26 @@ class HouseLearner:
         power_id = o.get(CONF_AC_POWER)
         windows = o.get(CONF_WINDOWS) or []
         weather_id = o.get(CONF_WEATHER)
-        ids = [i for i in {climate_id, indoor_id, outdoor_id, weather_id, sun_id, curtail_id, power_id, *windows} if i]
+        reg = er.async_get(self.hass)
+        entry_id = self.controller.entry.entry_id
+        plan_id = reg.async_get_entity_id("sensor", DOMAIN, f"{entry_id}_plan")
+        control_id = reg.async_get_entity_id("switch", DOMAIN, f"{entry_id}_control")
+        ids = [
+            i
+            for i in {
+                climate_id,
+                indoor_id,
+                outdoor_id,
+                weather_id,
+                sun_id,
+                curtail_id,
+                power_id,
+                plan_id,
+                control_id,
+                *windows,
+            }
+            if i
+        ]
         end = dt_util.utcnow()
         start = end - timedelta(days=LEARN_DAYS)
         try:
@@ -144,8 +174,21 @@ class HouseLearner:
         cooling_pts = [(t, s.state == "cool") for t, s in climate]
         window_pts = sorted(p for w in windows for p in series(w, lambda s: is_on(s.state)))
 
+        if power_id:
+            await self._learn_ac_load(
+                series(power_id, lambda s: power_kw(s.state, unit(s))),
+                series(plan_id, lambda s: s.state),
+                series(control_id, lambda s: s.state),
+                outside_pts,
+                start,
+                end,
+            )
+        else:
+            self.ac_load_status = "No AC power sensor: using the typical share of the AC's draw"
+
         if not inside_pts or not outside_pts:
             self.status = "Not enough history yet"
+            await self._store.async_save(self._saved())
             return
         first = max(min(t for t, _ in inside_pts), min(t for t, _ in outside_pts), start.timestamp())
         last = end.timestamp()
@@ -191,6 +234,7 @@ class HouseLearner:
         if model is None:
             self.status = f"Not enough AC-off history yet ({len(samples)} samples, need 24)"
             _LOGGER.info("Smart Climate: %s", self.status)
+            await self._store.async_save(self._saved())
             return
         if power_id:
             power = grid(series(power_id, lambda s: power_kw(s.state, unit(s))))
@@ -205,8 +249,37 @@ class HouseLearner:
         if windows_open is not None:
             self.status += f". {_open_status(model)}"
         _LOGGER.info("Smart Climate house model: %s", model)
-        await self._store.async_save(self.as_dict())
+        await self._store.async_save(self._saved())
         self.controller.schedule_evaluate(delay=1)
+
+    async def _learn_ac_load(
+        self,
+        power_pts: list[tuple[float, object]],
+        plan_pts: list[tuple[float, object]],
+        control_pts: list[tuple[float, object]],
+        outside_pts: list[tuple[float, object]],
+        start: datetime,
+        end: datetime,
+    ) -> None:
+        """Learn what the AC draws in each kind of plan period, and at each hour of the day."""
+        if not power_pts:
+            self.ac_load_status = "No AC power history yet"
+            return
+        first = max(min(t for t, _ in power_pts), start.timestamp())
+        last = end.timestamp()
+        grid = partial(resample, start=first, end=last, step=STEP_S)
+        power, plan_kind, control, outside = grid(power_pts), grid(plan_pts), grid(control_pts), grid(outside_pts)
+        # The plan's kind only counts while Smart Climate was in control of the AC.
+        kinds = [
+            k if isinstance(k, str) and k not in ("unknown", "unavailable") and (not control_pts or c == "on") else None
+            for k, c in zip(plan_kind, control, strict=True)
+        ]
+        hours = [dt_util.as_local(dt_util.utc_from_timestamp(first + i * STEP_S)).hour for i in range(len(power))]
+        days = (last - first) / 86400
+        self.ac_load = await self.hass.async_add_executor_job(learn_ac_load, kinds, power, outside, hours, days)
+        learned = sum(n for _, n in self.ac_load.by_kind.values())
+        self.ac_load_status = f"Learned from {days:.1f} days of AC power history ({learned} quarter-hours with a plan)"
+        _LOGGER.info("Smart Climate AC load: %s", self.ac_load_status)
 
 
 def ac_off_for_learning(state: str) -> bool | None:

@@ -178,6 +178,12 @@
           "open_up": "Open up",
           "evening": "Evening off"
         }
+      },
+      "planned_ac_power": {
+        "name": "Planned AC power"
+      },
+      "house_load_without_ac": {
+        "name": "House load without AC"
       }
     },
     "button": {

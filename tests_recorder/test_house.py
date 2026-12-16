@@ -84,3 +84,60 @@ async def test_learns_open_windows_and_wind_from_recorder_history(
     assert abs(model.open_loss_per_h - 0.25) < 0.1
     assert abs(model.open_wind_per_h - 0.01) < 0.005
     assert "Windows open: learned from" in controller.house.status
+
+
+async def test_learns_the_acs_draw_per_plan_kind(recorder_mock, hass: HomeAssistant, services, freezer):
+    """A day of plan kinds and AC power: each kind's draw and the hour-of-day profile come from the recorder."""
+    from pytest_homeassistant_custom_component.common import MockConfigEntry
+    from pytest_homeassistant_custom_component.components.recorder.common import async_wait_recording_done
+
+    from custom_components.smart_climate.const import CONF_AC_POWER, DOMAIN
+    from tests_ha.conftest import CLIMATE, OPTIONS
+
+    start = dt_util.parse_datetime("2026-12-05T06:00:00+10:30")
+    freezer.move_to(start)
+    await hass.config.async_set_time_zone("Australia/Adelaide")
+    set_ac(hass, mode="off", temp=24)
+    set_house(hass)
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="Smart Climate AC",
+        data={},
+        options={**OPTIONS, CONF_AC_POWER: "sensor.ac_power"},
+        unique_id=CLIMATE,
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    await hass.services.async_call("switch", "turn_on", {"entity_id": "switch.smart_climate_ac_control"}, blocking=True)
+    await hass.async_block_till_done()
+
+    # 06:00-12:00 pre-cool at ~4 kW in 36 °C, 12:00-18:00 hold at ~1.5 kW, 18:00-22:00 evening off.
+    for k in range(16 * 4):
+        freezer.move_to(start + timedelta(minutes=15 * k))
+        await hass.async_block_till_done()  # let the controller's own timers run (they write the plan sensor)
+        hour = 6 + k / 4
+        kind, kw = ("pre_cool", 4.0) if hour < 12 else ("hold", 1.5) if hour < 18 else ("evening", 0.0)
+        hass.states.async_set("sensor.ac_power", str(kw * 1000 + (k % 2) * 10), {"unit_of_measurement": "W"})
+        hass.states.async_set("weather.home", "sunny", {"temperature": 36.0})
+        await hass.async_block_till_done()
+        # Stand in for the plan: written last, as the controller rewrites its sensors on each input.
+        hass.states.async_set("sensor.smart_climate_ac_plan", kind)
+        await hass.async_block_till_done()
+        await async_wait_recording_done(hass)
+    freezer.move_to(start + timedelta(hours=16, minutes=5))
+
+    controller = entry.runtime_data
+    await controller.house.async_learn()
+    model = controller.house.ac_load
+    assert model is not None, controller.house.ac_load_status
+    assert abs(model.kw_for("pre_cool", 36.0, None) - 4.0) < 0.05
+    assert abs(model.kw_for("hold", 36.0, None) - 1.5) < 0.05
+    assert model.kw_for("evening", 36.0, None) < 0.05
+    assert model.by_hour[9][0] > 3.9  # one day is four samples an hour: too few to use yet
+    assert model.typical_at(9) == model.overall[0]
+    assert controller.house.ac_load_status.startswith("Learned from")
+    # Kept across a restart, but not in the Reason sensor's attributes.
+    assert "ac_load" not in controller.snapshot()["house"]
+    saved = await controller.house._store.async_load()
+    assert saved["ac_load"]["by_kind"]["hold"][1] >= 8
