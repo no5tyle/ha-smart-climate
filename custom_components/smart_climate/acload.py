@@ -28,6 +28,7 @@ MIN_SAMPLES = 8  # a bucket needs two hours of 15-minute samples before it's use
 DEFAULT_COOL_KW = 3.0  # the AC's draw while cooling, until it's learned
 TYPICAL_STEP = timedelta(minutes=30)
 HORIZON = timedelta(hours=48)  # PowerSync plans 48 hours ahead
+SNAP_GAP = timedelta(minutes=10)  # a shorter gap before a plan period is closed up
 
 # Until there's history, each kind's draw as a share of the AC's cooling draw.
 DEFAULT_SHARE = {
@@ -179,6 +180,7 @@ def planned_load(
     with the same power are merged, and each window starts where the last ended.
     """
     model = model or AcLoadModel()
+    now = now.replace(microsecond=0)
     end_of_horizon = now + horizon
     windows: list[dict] = []
 
@@ -193,6 +195,15 @@ def planned_load(
             start = max(start, windows[-1]["_end"])  # no overlaps: an optimiser adds these up
         windows.append({"_start": start, "_end": end, "power_kw": kw})
 
+    def add_typical(start: datetime, end: datetime) -> None:
+        """Half-hours at the AC's typical draw for the hour, lined up on the half-hour."""
+        while start < end:
+            minute = start.minute
+            step_end = start.replace(minute=0 if minute < 30 else 30, second=0, microsecond=0) + TYPICAL_STEP
+            step_end = min(step_end, end)
+            add(start, step_end, model.typical_at(hour_of(start)))
+            start = step_end
+
     cursor = now
     for row in rows:
         try:
@@ -202,26 +213,18 @@ def planned_load(
             continue
         if end <= cursor or start >= end_of_horizon:
             continue
-        start = max(start, cursor)
-        if windows and start - windows[-1]["_end"] <= timedelta(seconds=1):
-            start = windows[-1]["_end"]  # the plan's periods start a second after the last ends
+        if start - cursor <= SNAP_GAP:
+            # The plan's periods start a second after the last ends, and its first period
+            # can start a few minutes from now: no gap, so there's always a window for now.
+            start = cursor
+        else:
+            add_typical(cursor, start)
         end = min(end, end_of_horizon)
         add(start, end, model.kw_for(str(row.get("kind")), row.get("outdoor"), cool_kw))
         cursor = end
 
     # Past the plan: the AC's typical draw for each half-hour.
-    step_start = cursor
-    if step_start < end_of_horizon:
-        # Line the steps up on the half-hour.
-        minute = step_start.minute
-        aligned = step_start.replace(minute=0 if minute < 30 else 30, second=0, microsecond=0) + TYPICAL_STEP
-        first_end = min(aligned, end_of_horizon)
-        add(step_start, first_end, model.typical_at(hour_of(step_start)))
-        step_start = first_end
-        while step_start < end_of_horizon:
-            step_end = min(step_start + TYPICAL_STEP, end_of_horizon)
-            add(step_start, step_end, model.typical_at(hour_of(step_start)))
-            step_start = step_end
+    add_typical(cursor, end_of_horizon)
 
     return [
         {"start": w["_start"].isoformat(), "end": w["_end"].isoformat(), "power_kw": w["power_kw"]} for w in windows

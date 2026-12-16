@@ -125,3 +125,29 @@ def test_planned_load_skips_past_and_bad_rows():
     bad = {"start": "not a time", "end": None, "kind": "hold"}
     windows = planned_load([past, bad], None, cool_kw=3.0, now=NOW, hour_of=adelaide_hour)
     assert windows[0]["start"] == NOW.isoformat() and windows[0]["power_kw"] == 0.0
+
+
+def test_2026_12_16_plan_starting_after_now_still_covers_now():
+    """12:32:29: the plan's first period started at 12:35:01, so nothing covered now and the
+    sensor read unknown, which PowerSync skips. A short gap before the plan is closed up."""
+    now = datetime(2026, 12, 16, 2, 2, 29, 65709, tzinfo=UTC)
+    first = datetime(2026, 12, 16, 2, 5, 1, tzinfo=UTC)
+    rows = [row(first, 15, "hold", 33.0), row(first + timedelta(minutes=15), 5, "coast", 33.0)]
+    windows = planned_load(rows, None, cool_kw=3.52, now=now, hour_of=adelaide_hour)
+    assert windows[0]["start"] == "2026-12-16T02:02:29+00:00"
+    assert power_now(windows, now) == 1.76
+    assert windows[-1]["end"] == "2026-12-18T02:02:29+00:00"
+
+
+def test_a_long_gap_before_the_plan_gets_the_typical_draw():
+    later = NOW + timedelta(hours=2)
+    hours = [(0.5, 10)] * 24
+    windows = planned_load(
+        [row(later, 30, "pre_cool")], AcLoadModel(by_hour=hours), cool_kw=4.0, now=NOW, hour_of=adelaide_hour
+    )
+    assert windows[0]["power_kw"] == 0.5 and windows[0]["start"] == NOW.isoformat()
+    assert windows[1] == {
+        "start": later.isoformat(),
+        "end": (later + timedelta(minutes=30)).isoformat(),
+        "power_kw": 4.0,
+    }
