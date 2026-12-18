@@ -56,6 +56,8 @@ is above the comfort range, back to just inside it.
 
 ### Heating guard rails
 
+> **Heating isn't tested or finalised yet.** It is off by default; turn it on at your own risk.
+
 Heating is off by default (the **Heating** switch). When it is on, hot air from
 ceiling vents is still uncomfortable on a warm day, so heating is only
 ever chosen when **today's forecast high is 20 °C or below** and **it is under

@@ -38,7 +38,9 @@ guessing entity ids.
 - Do they measure what the AC draws: a power meter (W or kW) and/or an energy meter
   (kWh) on the AC circuit, such as a Shelly EM or a smart breaker? Installing a new
   meter on a mains circuit needs a licensed electrician in most countries.
-- Do they want it ever to heat, or only cool? (Heating is off by default.)
+- Do they want it ever to heat, or only cool? Heating is off by default, and
+  **heating isn't tested or finalised yet**: say so, and recommend leaving it off
+  for now.
 
 **Electricity price**
 
@@ -152,7 +154,8 @@ entity: sensor.smart_climate_<name>_plan
 
 Ask before you:
 
-- turn on **Control** or **Heating**,
+- turn on **Control** or **Heating** (heating isn't tested or finalised yet, so
+  make sure they know that first),
 - change any battery or battery-optimiser settings (reserve, grid charging, export,
   which load sensors it uses),
 - restart Home Assistant,
