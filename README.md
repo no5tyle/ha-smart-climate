@@ -7,6 +7,9 @@ day, kept inside a comfort range you set.
 > **Status:** early development (0.1.0). Working integration with a setup screen,
 > tested end to end in Home Assistant's test harness.
 
+**Installing with an AI agent?** Point it at [AGENT_INSTALL.md](AGENT_INSTALL.md): it
+asks about your AC, power management, battery and solar forecasts before setting anything up.
+
 ## What it does
 
 Smart Climate is cooling-first. The comfort range is the limits; the **target** (day
