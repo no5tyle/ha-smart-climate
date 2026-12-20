@@ -443,15 +443,60 @@ def test_cooler_outside_still_cools_when_very_hot_inside():
 
 
 def test_cooler_outside_wins_over_spare_solar():
-    d = run(outdoor_c=19, solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=36, indoor_c=24)
+    # On a cool/cloudy day with low solar, cooler outside still wins.
+    d = run(outdoor_c=19, solar_kw=0.5, grid_kw=-5, battery_pct=98, forecast_high_c=20, indoor_c=24)
     assert d.rule == Rule.COOLER_OUTSIDE
+
+
+def test_2026_12_20_cooler_outside_skips_when_windows_closed_in_sun():
+    """09:12: sunny morning heading to 27.9 °C, windows closed so AC can run."""
+    settings = Settings(day_min_c=18, day_max_c=22, day_target_c=20)
+    # Windows closed on a hot day: do NOT stop the AC for cooler outside.
+    d = run(
+        settings,
+        indoor_c=21.5,
+        outdoor_c=18.0,
+        window_open=False,
+        forecast_high_c=27.9,
+        owns_ac=True,
+        hvac_mode=HvacMode.COOL,
+        run_minutes=16,
+    )
+    assert d.rule != Rule.COOLER_OUTSIDE
+    # Windows closed with strong solar output (>= 1.5 kW) even on a milder forecast: skip.
+    d = run(
+        settings,
+        indoor_c=21.5,
+        outdoor_c=18.0,
+        window_open=False,
+        solar_kw=2.5,
+        forecast_high_c=22.0,
+        owns_ac=True,
+        hvac_mode=HvacMode.COOL,
+        run_minutes=16,
+    )
+    assert d.rule != Rule.COOLER_OUTSIDE
+    # Windows closed on a cool/cloudy day (low solar, not hot): still says open up.
+    d = run(
+        settings,
+        indoor_c=21.5,
+        outdoor_c=18.0,
+        window_open=False,
+        solar_kw=0.4,
+        forecast_high_c=20.0,
+        owns_ac=True,
+        hvac_mode=HvacMode.COOL,
+        run_minutes=16,
+    )
+    assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
 
 
 def test_2026_12_13_cooler_outside_cools_above_day_max():
     """09:49: 25 °C inside, 21.9 °C outside, windows shut, day max 23 °C, peak price and a low battery.
 
     "Cooler outside" switched off a run 16 minutes in, and Simon turned the AC straight
-    back on. It now only holds off while the house is within the day range.
+    back on. It now only holds off while the house is within the day range (and not in
+    sun/hot day with windows closed).
     """
     settings = Settings(day_min_c=19, day_max_c=23, day_target_c=21)
     hot = dict(outdoor_c=21.9, indoor_c=25, import_price=0.39, battery_pct=12, forecast_high_c=33)
@@ -459,9 +504,13 @@ def test_2026_12_13_cooler_outside_cools_above_day_max():
     assert (d.rule, d.mode) == (Rule.COOLING, HvacMode.COOL)
     d = run(settings, **hot)
     assert (d.action, d.mode) == (Action.RUN, HvacMode.COOL)
-    # Within the range it still says open up instead.
+    # Within the range on a mild/cloudy day it still says open up instead.
     d = run(
-        settings, **{**hot, "indoor_c": 22.5, "outdoor_c": 18}, owns_ac=True, hvac_mode=HvacMode.COOL, run_minutes=16
+        settings,
+        **{**hot, "indoor_c": 22.5, "outdoor_c": 18, "forecast_high_c": 22},
+        owns_ac=True,
+        hvac_mode=HvacMode.COOL,
+        run_minutes=16,
     )
     assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
 
