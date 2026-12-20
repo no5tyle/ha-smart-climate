@@ -430,12 +430,12 @@ def test_never_pre_cools_at_night():
 
 
 def test_cooler_outside_stops_our_run():
-    d = run(outdoor_c=17, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24)
+    d = run(outdoor_c=17, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24, forecast_high_c=20)
     assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
 
 
 def test_cooler_outside_does_not_start_the_ac():
-    assert run(outdoor_c=18, indoor_c=24.5).action == Action.NONE
+    assert run(outdoor_c=18, indoor_c=24.5, forecast_high_c=20).action == Action.NONE
 
 
 def test_cooler_outside_still_cools_when_very_hot_inside():

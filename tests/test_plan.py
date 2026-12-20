@@ -1,5 +1,6 @@
 """Tests for the 24-hour plan."""
 
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 
 from plan import Kind, build_slots, plan
@@ -60,7 +61,7 @@ def test_6_december_shape():
 
 def test_early_morning_is_cooler_outside():
     slots = build_slots(half_hours([0.30, 0.30]), [], NOW, outdoor_at=lambda t: 15)
-    rows, windows = plan(slots, BASE, Settings())
+    rows, windows = plan(slots, replace(BASE, forecast_high_c=20), Settings())
     assert kinds(windows) == ["open_up"]
     assert "Cooler outside (15 °C)" in windows[0].reason
 
