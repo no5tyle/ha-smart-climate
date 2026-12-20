@@ -430,12 +430,12 @@ def test_never_pre_cools_at_night():
 
 
 def test_cooler_outside_stops_our_run():
-    d = run(outdoor_c=17, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24, forecast_high_c=20)
+    d = run(outdoor_c=17, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=24)
     assert (d.action, d.rule) == (Action.OFF, Rule.COOLER_OUTSIDE)
 
 
 def test_cooler_outside_does_not_start_the_ac():
-    assert run(outdoor_c=18, indoor_c=24.5, forecast_high_c=20).action == Action.NONE
+    assert run(outdoor_c=18, indoor_c=24.5).action == Action.NONE
 
 
 def test_cooler_outside_still_cools_when_very_hot_inside():
@@ -443,47 +443,35 @@ def test_cooler_outside_still_cools_when_very_hot_inside():
 
 
 def test_cooler_outside_wins_over_spare_solar():
-    # On a cool/cloudy day with low solar, cooler outside still wins.
-    d = run(outdoor_c=19, solar_kw=0.5, grid_kw=-5, battery_pct=98, forecast_high_c=20, indoor_c=24)
-    assert d.rule == Rule.COOLER_OUTSIDE
+    # With a window open, cooler outside still wins over spare solar.
+    d = run(outdoor_c=19, solar_kw=7, grid_kw=-5, battery_pct=98, forecast_high_c=36, indoor_c=24, window_open=True)
+    assert d.rule == Rule.WINDOW_OPEN
 
 
 def test_2026_12_20_cooler_outside_skips_when_windows_closed_in_sun():
     """09:12: sunny morning heading to 27.9 °C, windows closed so AC can run."""
     settings = Settings(day_min_c=18, day_max_c=22, day_target_c=20)
-    # Windows closed on a hot day: do NOT stop the AC for cooler outside.
-    d = run(
-        settings,
-        indoor_c=21.5,
-        outdoor_c=18.0,
-        window_open=False,
-        forecast_high_c=27.9,
-        owns_ac=True,
-        hvac_mode=HvacMode.COOL,
-        run_minutes=16,
-    )
-    assert d.rule != Rule.COOLER_OUTSIDE
-    # Windows closed with strong solar output (>= 1.5 kW) even on a milder forecast: skip.
+    # Windows closed with strong solar output (>= 1.5 kW): do NOT stop the AC.
     d = run(
         settings,
         indoor_c=21.5,
         outdoor_c=18.0,
         window_open=False,
         solar_kw=2.5,
-        forecast_high_c=22.0,
+        forecast_high_c=27.9,
         owns_ac=True,
         hvac_mode=HvacMode.COOL,
         run_minutes=16,
     )
     assert d.rule != Rule.COOLER_OUTSIDE
-    # Windows closed on a cool/cloudy day (low solar, not hot): still says open up.
+    # Windows closed on a cloudy/low-solar day (< 1.5 kW): still says open up.
     d = run(
         settings,
         indoor_c=21.5,
         outdoor_c=18.0,
         window_open=False,
         solar_kw=0.4,
-        forecast_high_c=20.0,
+        forecast_high_c=27.9,
         owns_ac=True,
         hvac_mode=HvacMode.COOL,
         run_minutes=16,

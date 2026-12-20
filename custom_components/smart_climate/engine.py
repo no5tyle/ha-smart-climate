@@ -454,11 +454,9 @@ def _decide(i: Inputs, s: Settings) -> Decision:
 
     # 8. Cooler outside than in, house neither cold nor above the day maximum: open up
     #    instead of running the AC. Above the maximum, cool as usual.
-    #    When windows are closed and the sun is heating the house (warm day above
-    #    cool_day_c or strong solar output >= 1.5 kW), don't shut the AC off and
-    #    fight the user.
-    warm_day = i.forecast_high_c is not None and not cool_day
-    solar_heating_closed = (not i.window_open) and (warm_day or i.solar_kw >= 1.5)
+    #    When windows are closed and the sun is heating the house (strong solar
+    #    output >= 1.5 kW), don't shut the AC off and fight the user.
+    solar_heating_closed = (not i.window_open) and i.solar_kw >= 1.5
     if (
         i.outdoor_c is not None
         and i.outdoor_c <= t - s.cooler_outside_c
