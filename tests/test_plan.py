@@ -59,7 +59,7 @@ def test_6_december_shape():
 
 
 def test_early_morning_is_cooler_outside():
-    slots = build_slots(half_hours([0.30, 0.30]), [], NOW, outdoor_at=lambda t: 15)
+    slots = build_slots(half_hours([0.30, 0.30]), [], NOW, outdoor_at=lambda t: 15, solar_at=lambda t: 0.0)
     rows, windows = plan(slots, BASE, Settings())
     assert kinds(windows) == ["open_up"]
     assert "Cooler outside (15 °C)" in windows[0].reason
