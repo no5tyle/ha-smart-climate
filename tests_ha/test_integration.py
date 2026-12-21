@@ -663,3 +663,31 @@ async def test_house_load_sensor_needs_a_grid_meter(hass: HomeAssistant, service
     await hass.async_block_till_done()
     assert hass.states.get(HOUSE_LOAD) is None
     assert hass.states.get(PLANNED) is not None
+
+
+async def test_2026_12_19_restart_is_not_a_manual_change(hass: HomeAssistant, services, freezer):
+    """19 Dec: HA restarted 26 times in an afternoon and evening. After each one the AC
+    appeared in the state machine (no old state) and Smart Climate, with no command on
+    record yet, took that as someone changing it: a new 2-hour pause, or a longer one.
+    20 Dec 03:01 a pause even started from nothing.
+    """
+    set_house(hass)
+    entry = await setup_entry(hass, enabled=True)  # the AC isn't loaded yet
+    set_ac(hass, mode="cool", temp=24.0, setpoint=22)  # AirTouch reports in
+    await hass.async_block_till_done()
+    assert hass.states.get(PAUSED).state == "unknown"
+
+    # A real pause survives a restart without being stretched.
+    set_ac(hass, mode="cool", temp=24.0, setpoint=19)
+    freezer.tick(timedelta(minutes=3))
+    set_ac(hass, mode="heat", temp=24.0, setpoint=19)
+    await hass.async_block_till_done()
+    paused = hass.states.get(PAUSED).state
+    assert paused != "unknown"
+    hass.states.async_remove(CLIMATE)
+    freezer.tick(timedelta(minutes=10))
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    set_ac(hass, mode="heat", temp=24.0, setpoint=19)
+    await hass.async_block_till_done()
+    assert hass.states.get(PAUSED).state == paused

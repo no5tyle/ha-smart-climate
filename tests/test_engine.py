@@ -385,6 +385,28 @@ def test_on_battery_does_not_start_inside_the_range():
     assert run(**ON_BATTERY, indoor_c=24.8).action == Action.NONE
 
 
+def test_2026_12_20_precool_hands_over_to_day_max_not_off():
+    """20 Dec, 38 °C forecast, Simon's range 18-22 °C: a pre-cool ended at 17:11 with the
+    house at 20.3 °C and peak power ahead. Smart Climate switched the AC off to coast; the
+    return-air reading reached 22 °C by 17:25 and the AC restarted at 51-55 c/kWh, drawing
+    about 2 kW from the grid. On a hot day our run is left on at the top of the range.
+    """
+    simon = Settings(day_min_c=18, day_max_c=22, day_target_c=20)
+    sunday = dict(forecast_high_c=38.3, import_price=0.51, battery_kw=1.5, solar_kw=2.3, outdoor_c=36)
+    d = run(simon, **sunday, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=20.3)
+    assert (d.action, d.rule, d.mode, d.setpoint_c) == (Action.RUN, Rule.COASTING, HvacMode.COOL, 22.0)
+    assert d.reason.startswith("Coasting (on battery): holding 22 °C")
+    assert d.fan != "high"
+    # Still held as it warms to the top of the range; over it, cool just enough as before.
+    assert run(simon, **sunday, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=22.0).setpoint_c == 22.0
+    d = run(simon, **sunday, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=22.4)
+    assert (d.rule, d.setpoint_c) == (Rule.COOLING, 21.0)
+    # Not ours, or not a hot day: unchanged (don't start it; stop our run).
+    assert run(simon, **sunday, hvac_mode=HvacMode.OFF, indoor_c=20.3).action == Action.NONE
+    mild = {**sunday, "forecast_high_c": 27}
+    assert run(simon, **mild, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=20.3).action == Action.OFF
+
+
 def test_charging_battery_is_not_coasting():
     d = run(battery_kw=-3.0, solar_kw=6, owns_ac=True, hvac_mode=HvacMode.COOL, indoor_c=23.5)
     assert (d.rule, d.mode, d.setpoint_c) == (Rule.COOLING, HvacMode.COOL, 23.0)
@@ -648,11 +670,17 @@ def test_battery_supplying_the_house_is_still_coasting():
 
 
 def test_2026_12_06_short_run_is_finished_before_stopping():
+    # A mild afternoon (on a hot day a coasting run of ours is held on instead, see 20 Dec).
     running = dict(**HOT_AFTERNOON, hvac_mode=HvacMode.COOL, owns_ac=True, battery_kw=3, grid_kw=0.5)
+    running["forecast_high_c"] = 27
     d = run(**running, run_minutes=4, indoor_c=23.5, import_price=0.5)
     assert d.rule == Rule.MIN_RUN and d.action == Action.NONE
     assert d.details["wanted"] == "coasting"
     assert run(**running, run_minutes=16, indoor_c=23.5, import_price=0.5).action == Action.OFF
+    # Hot day: left on at the top of the range.
+    hot = {**running, "forecast_high_c": 37}
+    d = run(**hot, run_minutes=16, indoor_c=23.5, import_price=0.5)
+    assert (d.action, d.rule, d.setpoint_c) == (Action.RUN, Rule.COASTING, 25.0)
 
 
 def test_window_and_evening_still_stop_a_short_run():

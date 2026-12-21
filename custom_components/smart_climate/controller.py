@@ -853,10 +853,12 @@ class SmartClimateController:
             self._check_window_warning()
         if not self.enabled or new is None or new.state in ("unavailable", "unknown"):
             return
-        if old is not None and old.state in ("unavailable", "unknown"):
+        # The AC appearing (a restart: it has no old state yet) or coming back from
+        # unavailable is the AC reporting in, not someone changing it.
+        if old is None or old.state in ("unavailable", "unknown"):
             return
         new_ac = _ac_state(new)
-        if old is not None and _ac_state(old) == new_ac:
+        if _ac_state(old) == new_ac:
             return  # only the reading changed (e.g. current temperature)
         if new.context.id in self._own_contexts:
             return

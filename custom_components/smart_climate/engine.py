@@ -30,7 +30,9 @@ Rules are evaluated in priority order; the first that applies wins:
                                             Coasting (on battery or at peak price)
                                             or a cool day (forecast high below 24 °C):
                                             only cool when above the range, just back
-                                            inside it, then stop.
+                                            inside it, then stop. On a hot day
+                                            a run of ours coasting is left on at
+                                            the top of the range instead of off.
 11. Too cold (heating, if enabled)       -> heat to just inside the range, then stop.
 12. Otherwise                            -> switch off what we started.
 
@@ -484,6 +486,12 @@ def _decide(i: Inputs, s: Settings) -> Decision:
         # Solar has faded, power is dear, or it's a cool day: only cool when above the range,
         # just back inside it.
         why = "on battery" if on_battery else "peak price" if coasting else "cool day"
+        # On a hot day, a run of ours that power has become dear for (often a pre-cool
+        # ending) is left on at the top of the range rather than switched off: the AC's
+        # thermostat idles the compressor, and it doesn't stop only to restart at full
+        # power a quarter of an hour later (20 Dec: off at 17:11, back on at 17:26 at peak).
+        if coasting and hot_day and cooling_ours and t <= high_e:
+            return run(Rule.COASTING, f"Coasting ({why}): holding {_fmt(high_e)} °C{note}", HvacMode.COOL, high_e)
         if t > high_e or (cooling_ours and t > high_e - s.hysteresis_c):
             return run(Rule.COOLING, f"Cooling just enough ({why}){note}", HvacMode.COOL, high_e - s.hysteresis_c)
         if cooling_ours:
